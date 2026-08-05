@@ -1,0 +1,66 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  password  String
+  name      String
+  role      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  letters CallLetter[]
+}
+
+model Candidate {
+  id                   String   @id @default(cuid())
+  applicationNumber    String   @unique
+  name                 String
+  email                String?
+  mobile               String?
+  position             String?
+  isGovernmentEmployee Boolean  @default(false)
+  hasDistanceEducation Boolean  @default(false)
+  hasCGPA              Boolean  @default(false)
+  candidateType        String   @default("experienced")
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+}
+
+model CallLetter {
+  id                   String   @id @default(cuid())
+  applicationNumber    String
+  candidateName        String
+  position             String
+  advertisementNumber  String
+  advertisementDate    String
+  invitationDate       String
+  invitationDay        String
+  reportingTime        String
+  venue                String
+  reportingLocation    String
+  email                String
+  mobileNumber         String
+  selectionProcess     String[]
+  requiredDocuments    String[]
+  clauseToggles        Json
+  isGovernmentEmployee Boolean  @default(false)
+  hasDistanceEducation Boolean  @default(false)
+  hasCGPA              Boolean  @default(false)
+  candidateType        String   @default("experienced")
+  status               String   @default("draft")
+
+  createdBy String
+  user      User     @relation(fields: [createdBy], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([createdBy])
+}

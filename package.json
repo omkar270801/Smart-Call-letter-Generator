@@ -1,0 +1,21 @@
+{
+  "name": "smart-call-letter-generator",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "concurrently \"npm run dev:server\" \"npm run dev:client\"",
+    "dev:client": "cd client && npm run dev",
+    "dev:server": "cd server && npm run dev",
+    "build": "npm --prefix client run build && npm --prefix server run build",
+    "start": "cd server && npm start",
+    "start:prod": "npm --prefix server start"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "typescript": "^5.8.3"
+  },
+  "dependencies": {
+    "dotenv": "^17.4.2",
+    "pdfkit": "^0.19.1"
+  }
+}
