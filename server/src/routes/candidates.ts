@@ -63,6 +63,20 @@ router.post('/', async (req: AuthRequest, res: Response) => {
   }
 });
 
+router.put('/:id', async (req: AuthRequest, res: Response) => {
+  try {
+    const candidate = await prisma.candidate.update({
+      where: { id: String(req.params.id) },
+      data: req.body,
+    });
+
+    res.json(candidate);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: 'Failed to update candidate' });
+  }
+});
+
 router.post(
   '/bulk-upload',
   upload.single('file'),

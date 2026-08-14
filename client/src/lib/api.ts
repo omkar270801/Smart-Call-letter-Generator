@@ -53,6 +53,7 @@ export const lettersApi = {
 export const candidatesApi = {
   getAll: (params?: Record<string, string>) => api.get('/candidates', { params }),
   create: (data: unknown) => api.post('/candidates', data),
+  update: (id: string, data: unknown) => api.put(`/candidates/${id}`, data),
   bulkUpload: (file: File) => {
     const formData = new FormData();
     formData.append('file', file);

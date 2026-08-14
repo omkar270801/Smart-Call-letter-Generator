@@ -46,16 +46,24 @@ model CallLetter {
   reportingTime        String
   venue                String
   reportingLocation    String
+  officerName          String?  @default("")
+  officerDesignation   String?  @default("Senior Executive Officer (Admin & HR)")
+  attendanceDeadline   String?  @default("")
   email                String
   mobileNumber         String
+  photoUrl             String?
   selectionProcess     String[]
   requiredDocuments    String[]
+  customDocuments      String[] @default([])
   clauseToggles        Json
+  paragraphOverrides   Json     @default("{}")
   isGovernmentEmployee Boolean  @default(false)
   hasDistanceEducation Boolean  @default(false)
   hasCGPA              Boolean  @default(false)
   candidateType        String   @default("experienced")
   status               String   @default("draft")
+  qrCode               String?
+  digitalSignature     String?
 
   createdBy String
   user      User     @relation(fields: [createdBy], references: [id], onDelete: Cascade)
