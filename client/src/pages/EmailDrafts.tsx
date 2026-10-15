@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { Check, FileUp, Mail, Pencil, Plus, RefreshCw, Save, Send, Trash2, Upload, X } from 'lucide-react';
+import { Check, Eye, FileUp, Mail, Paperclip, Pencil, Plus, RefreshCw, Save, Send, Trash2, Upload, X } from 'lucide-react';
 import api from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -10,12 +10,14 @@ import { Input } from '@/components/ui/input';
 const PLACEHOLDER_REGEX = /_{3,}|\{\{\s*TOTAL\s*\}\}/i;
 const DEFAULT_DRAFT = `Dear Sir/Madam,\n\nThis is to inform that the monthly usage limit of the Tea Post card is ₹2,000/-. The unutilized amount is cumulative for a period of one year, up to 17.11.2026, subject to a maximum limit of ₹24,000/-.\n\nIt is further informed that any expenditure exceeding the cumulative limit of ₹24,000/- up to 17.11.2026 shall be borne by the respective faculty member. Your card usage as on 31.08.2026 is {{TOTAL}}.\n\nThis is for kind information, please.\n\nRegards,\nAdmin`;
 const EMAIL_PATTERN = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+const DOCUMENT_ACCEPT = '.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.rtf,.odt,.ods,.odp,.csv';
 
 type Sender = { id: string; name: string; user: string; host: string; port: number };
 type FacultyRow = { rowId: string; name: string; email: string; total: unknown };
 type PreviewEntry = { rowId: string; html: string };
+type EmailAttachment = { id: string; fileName: string; contentType: string; size: number };
 type SendResult = { rowId?: string; email: string; status: 'sent' | 'failed' | 'skipped'; message: string };
-type EmailHistoryEntry = { id: string; name: string; email: string; total: number; subject: string; senderName: string; senderEmail: string; status: 'sent' | 'failed' | 'skipped'; message: string; kind: 'faculty' | 'test'; sentAt: string };
+type EmailHistoryEntry = { id: string; name: string; email: string; total: number; subject: string; senderName: string; senderEmail: string; status: 'sent' | 'failed' | 'skipped'; message: string; kind: 'faculty' | 'test'; sentAt: string; attachment?: EmailAttachment };
 
 function escapeHtml(value: string): string {
 	return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -55,6 +57,8 @@ export function EmailDrafts() {
 	const [mode, setMode] = useState<'manual' | 'word'>('manual');
 	const [draft, setDraft] = useState(DEFAULT_DRAFT);
 	const [templateHtml, setTemplateHtml] = useState('');
+	const [attachment, setAttachment] = useState<File | null>(null);
+	const [attachmentUrl, setAttachmentUrl] = useState('');
 	const [draftMessage, setDraftMessage] = useState('');
 	const [templateMessage, setTemplateMessage] = useState('');
 	const [savingDraft, setSavingDraft] = useState(false);
@@ -79,6 +83,16 @@ export function EmailDrafts() {
 	const [historyDeleting, setHistoryDeleting] = useState(false);
 	const [historyError, setHistoryError] = useState('');
 	const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+	useEffect(() => {
+		if (!attachment) {
+			setAttachmentUrl('');
+			return;
+		}
+		const url = URL.createObjectURL(attachment);
+		setAttachmentUrl(url);
+		return () => URL.revokeObjectURL(url);
+	}, [attachment]);
 
 	const selectedSender = senders.find((sender) => sender.id === senderId);
 	const recipients: FacultyRow[] = rawRows.map((row, index) => ({
@@ -142,6 +156,26 @@ export function EmailDrafts() {
 			setHistoryError(errorMessage(error));
 		} finally {
 			setHistoryDeleting(false);
+		}
+	}
+
+	async function viewHistoryAttachment(entry: EmailHistoryEntry) {
+		if (!entry.attachment) return;
+		const previewWindow = window.open('', '_blank');
+		try {
+			const response = await api.get(`/email-drafts/history/${encodeURIComponent(entry.id)}/attachment`, { responseType: 'blob' });
+			const url = URL.createObjectURL(response.data as Blob);
+			if (previewWindow) previewWindow.location.href = url;
+			else {
+				const link = document.createElement('a');
+				link.href = url;
+				link.download = entry.attachment.fileName;
+				link.click();
+			}
+			window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+		} catch (error) {
+			previewWindow?.close();
+			setHistoryError(errorMessage(error));
 		}
 	}
 
@@ -336,13 +370,14 @@ export function EmailDrafts() {
 		setTestMessage(isTest ? 'Sending test message...' : 'Sending selected email drafts...');
 		if (!isTest) setSendResults({});
 		try {
-			const response = await api.post('/email-drafts/send', {
-				templateHtml: currentTemplateHtml,
-				subject: isTest ? `Test: ${subject}` : subject,
-				senderId: selectedSender.id,
-				kind: isTest ? 'test' : 'faculty',
-				recipients: recipientsToSend.map((recipient) => ({ ...recipient, total: parseAmount(recipient.total), email: isTest ? selectedSender.user : recipient.email })),
-			});
+			const formData = new FormData();
+			formData.append('templateHtml', currentTemplateHtml);
+			formData.append('subject', isTest ? `Test: ${subject}` : subject);
+			formData.append('senderId', selectedSender.id);
+			formData.append('kind', isTest ? 'test' : 'faculty');
+			formData.append('recipients', JSON.stringify(recipientsToSend.map((recipient) => ({ ...recipient, total: parseAmount(recipient.total), email: isTest ? selectedSender.user : recipient.email }))));
+			if (attachment) formData.append('attachment', attachment);
+			const response = await api.post('/email-drafts/send', formData);
 			if (isTest) {
 				const result = response.data.results[0] as SendResult | undefined;
 				setTestMessage(response.data.historyWarning || (result?.status === 'sent' ? `Test email sent to ${selectedSender.user}.` : result?.message || 'Test email failed.'));
@@ -375,7 +410,7 @@ export function EmailDrafts() {
 				<h1 className="mt-1 text-2xl font-semibold">Email drafts</h1>
 				<p className="mt-1 text-sm text-muted-foreground">Prepare each faculty member's usage email and send it from a configured account.</p>
 			</header>
-			<div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-8">
+			<div className="mx-auto w-full max-w-[1600px] space-y-6 p-4 sm:px-6 sm:py-8 lg:px-8">
 				<section className="border-b pb-7">
 					<div className="mb-4 flex items-center justify-between gap-3">
 						<div><h2 className="text-lg font-semibold">A. Sender Accounts</h2><p className="text-sm text-muted-foreground">Up to two SMTP accounts</p></div>
@@ -411,6 +446,10 @@ export function EmailDrafts() {
 						{templateMessage && <p className="mt-2 text-sm text-muted-foreground" role="status">{templateMessage}</p>}
 						{templateHtml && <div className="mt-4 flex items-center justify-center gap-2 text-sm"><Check className="h-4 w-4 text-green-700" />Word template ready</div>}
 					</div>}
+					<div className="mt-4 flex flex-wrap items-center gap-2">
+						<label className="inline-flex cursor-pointer items-center gap-2 rounded-md border bg-background px-3 py-2 text-sm font-medium hover:bg-muted"><Paperclip className="h-4 w-4" />Attach document<input className="sr-only" type="file" accept={DOCUMENT_ACCEPT} onChange={(event) => { setAttachment(event.currentTarget.files?.[0] || null); event.currentTarget.value = ''; }} /></label>
+						{attachment && <><span className="max-w-full truncate text-sm text-muted-foreground">{attachment.name} · {(attachment.size / 1024).toFixed(1)} KB</span><Button type="button" size="sm" variant="outline" onClick={() => setAttachment(null)}><X className="h-4 w-4" />Remove attachment</Button></>}
+					</div>
 					{!hasPlaceholder && <p className="mt-3 rounded-md border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200">This template has no supported total placeholder. Add {'{{TOTAL}}'} or three or more underscores before previewing and sending.</p>}
 				</section>
 
@@ -433,6 +472,7 @@ export function EmailDrafts() {
 					{previewMessage && <p className="mb-3 text-sm text-muted-foreground" role="status">{previewMessage}</p>}
 					{previewLoading && <p className="mb-3 text-sm text-muted-foreground">Rendering previews...</p>}
 					{testMessage && <p className="mb-3 text-sm text-muted-foreground" role="status">{testMessage}</p>}
+					{attachment && <div className="mb-3 flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-sm"><Paperclip className="h-4 w-4 shrink-0" /><span className="min-w-0 flex-1 truncate">{attachment.name}</span><Button type="button" size="sm" variant="outline" onClick={() => attachmentUrl && window.open(attachmentUrl, '_blank', 'noopener,noreferrer')} disabled={!attachmentUrl}><Eye className="h-4 w-4" />View attachment</Button></div>}
 					<div className="overflow-x-auto rounded-md border">
 						<table className="w-full min-w-[760px] text-left text-sm">
 							<thead className="bg-muted/70"><tr><th className="w-10 p-3"><span className="sr-only">Select recipient</span></th><th className="p-3">Faculty</th><th className="p-3">Email</th><th className="p-3">Usage total</th><th className="p-3">Status</th><th className="p-3">Rendered email</th></tr></thead>
@@ -462,20 +502,21 @@ export function EmailDrafts() {
 					</div>
 					{historyError && <p className="mb-3 text-sm text-red-700" role="alert">{historyError}</p>}
 					<div className="overflow-x-auto rounded-md border">
-						<table className="w-full min-w-[900px] text-left text-sm">
-							<thead className="bg-muted/70"><tr><th className="p-3">Time</th><th className="p-3">Recipient</th><th className="p-3">Email</th><th className="p-3">Usage</th><th className="p-3">Subject</th><th className="p-3">Sender</th><th className="p-3">Status</th><th className="p-3"><span className="sr-only">Actions</span></th></tr></thead>
+						<table className="w-full min-w-[1000px] table-fixed text-left text-sm">
+							<thead className="bg-muted/70"><tr><th className="w-[16%] p-3">Time</th><th className="w-[12%] p-3">Recipient</th><th className="w-[14%] p-3">Email</th><th className="w-[9%] p-3">Usage</th><th className="w-[10%] p-3">Subject</th><th className="w-[12%] p-3">Sender</th><th className="w-[12%] p-3">Status</th><th className="w-[9%] p-3">Attachment</th><th className="w-[6%] p-3"><span className="sr-only">Actions</span></th></tr></thead>
 							<tbody className="divide-y">
 								{visibleHistory.map((entry) => <tr key={entry.id}>
 									<td className="whitespace-nowrap p-3 align-top">{new Date(entry.sentAt).toLocaleString()}</td>
-									<td className="p-3 align-top">{entry.name || (entry.kind === 'test' ? 'Test email' : 'Unnamed')}</td>
-									<td className="p-3 align-top">{entry.email}</td>
+									<td className="break-words p-3 align-top">{entry.name || (entry.kind === 'test' ? 'Test email' : 'Unnamed')}</td>
+									<td className="break-all p-3 align-top">{entry.email}</td>
 									<td className="whitespace-nowrap p-3 align-top">{formatAmount(entry.total)}</td>
-									<td className="max-w-56 p-3 align-top">{entry.subject}</td>
-									<td className="p-3 align-top">{entry.senderName}<p className="text-xs text-muted-foreground">{entry.senderEmail}</p></td>
+									<td className="break-words p-3 align-top">{entry.subject}</td>
+									<td className="break-words p-3 align-top">{entry.senderName}<p className="break-all text-xs text-muted-foreground">{entry.senderEmail}</p></td>
 									<td className="p-3 align-top"><span className={`font-medium capitalize ${entry.status === 'sent' ? 'text-green-700 dark:text-green-300' : entry.status === 'failed' ? 'text-red-700 dark:text-red-300' : 'text-muted-foreground'}`}>{entry.status}</span><p className="max-w-48 text-xs text-muted-foreground">{entry.message}</p></td>
+									<td className="p-3 align-top">{entry.attachment ? <div className="flex min-w-0 flex-col items-start gap-1"><span className="w-full truncate text-xs" title={entry.attachment.fileName}>{entry.attachment.fileName}</span><Button type="button" size="sm" variant="outline" className="h-8 px-2" onClick={() => void viewHistoryAttachment(entry)} aria-label={`View attachment ${entry.attachment.fileName}`}><Eye className="h-4 w-4" />View</Button></div> : <span className="text-muted-foreground">None</span>}</td>
 									<td className="p-3 align-top"><Button type="button" size="sm" variant="outline" onClick={() => void deleteHistoryEntry(entry)} disabled={historyDeleting} aria-label={`Delete email to ${entry.email}`}><Trash2 className="h-4 w-4" /><span className="sr-only">Delete</span></Button></td>
 								</tr>)}
-								{!visibleHistory.length && <tr><td colSpan={8} className="p-8 text-center text-muted-foreground">{historyLoading ? 'Loading email history...' : history.length ? 'No history matches this status.' : 'No email attempts recorded yet.'}</td></tr>}
+								{!visibleHistory.length && <tr><td colSpan={9} className="p-8 text-center text-muted-foreground">{historyLoading ? 'Loading email history...' : history.length ? 'No history matches this status.' : 'No email attempts recorded yet.'}</td></tr>}
 							</tbody>
 						</table>
 					</div>

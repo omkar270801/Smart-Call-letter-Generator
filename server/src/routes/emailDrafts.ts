@@ -8,7 +8,7 @@ import nodemailer from 'nodemailer';
 import { randomUUID } from 'crypto';
 import { authMiddleware } from '../middleware/auth';
 import { deleteSender, decrypt, readSenders, saveSender, SenderInput, SenderStoreError } from './senderStore';
-import { appendEmailHistory, deleteAllEmailHistory, deleteEmailHistoryEntry, EmailHistoryEntry, listEmailHistory } from '../lib/emailHistoryStore';
+import { appendEmailHistory, deleteAllEmailHistory, deleteEmailAttachment, deleteEmailHistoryEntry, EmailAttachmentInfo, EmailHistoryEntry, getEmailAttachmentForHistory, listEmailHistory, saveEmailAttachment } from '../lib/emailHistoryStore';
 
 const router = Router();
 router.use(authMiddleware);
@@ -18,6 +18,21 @@ const dataDirectory = path.join(__dirname, '../../data');
 const draftPath = path.join(dataDirectory, 'template.json');
 const historyPath = path.join(dataDirectory, 'email-history.json');
 const maxUploadBytes = 10 * 1024 * 1024;
+const emailDocumentTypes: Record<string, string> = {
+  '.pdf': 'application/pdf',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.ppt': 'application/vnd.ms-powerpoint',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.txt': 'text/plain',
+  '.rtf': 'application/rtf',
+  '.odt': 'application/vnd.oasis.opendocument.text',
+  '.ods': 'application/vnd.oasis.opendocument.spreadsheet',
+  '.odp': 'application/vnd.oasis.opendocument.presentation',
+  '.csv': 'text/csv',
+};
 const defaultDraft = `Dear Sir/Madam,\n\nThis is to inform that the monthly usage limit of the Tea Post card is ₹2,000/-. The unutilized amount is cumulative for a period of one year, up to 17.11.2026, subject to a maximum limit of ₹24,000/-.\n\nIt is further informed that any expenditure exceeding the cumulative limit of ₹24,000/- up to 17.11.2026 shall be borne by the respective faculty member. Your card usage as on 31.08.2026 is {{TOTAL}}.\n\nThis is for kind information, please.\n\nRegards,\nAdmin`;
 
 let legacyHistoryImported = false;
@@ -144,7 +159,7 @@ function uploadError(error: unknown, _req: Request, res: Response, next: NextFun
     res.status(400).json({ message: 'File size exceeds the 10 MB limit.' });
     return;
   }
-  res.status(400).json({ message: 'Upload must be a supported Word, Excel, or CSV file.' });
+  res.status(400).json({ message: 'Upload must be a supported document, Word, Excel, or CSV file.' });
 }
 
 const upload = multer({
@@ -157,6 +172,16 @@ const upload = multer({
       : false;
     if (allowed) callback(null, true);
     else callback(new Error('Unsupported upload'));
+  },
+});
+
+const emailAttachmentUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: maxUploadBytes, files: 1, fields: 5, fieldSize: 2 * 1024 * 1024 },
+  fileFilter: (_req, file, callback) => {
+    const extension = path.extname(file.originalname).toLowerCase();
+    if (file.fieldname === 'attachment' && emailDocumentTypes[extension]) callback(null, true);
+    else callback(new Error('Unsupported attachment type'));
   },
 });
 
@@ -215,6 +240,21 @@ router.get('/senders', (_req, res) => {
 });
 
 router.get('/history', async (_req, res) => {
+
+  router.get('/history/:id/attachment', async (req, res) => {
+    if (!/^[\w-]{1,100}$/.test(req.params.id)) return res.status(400).json({ message: 'Email history ID is invalid.' });
+    try {
+      const attachment = await getEmailAttachmentForHistory(req.params.id);
+      if (!attachment) return res.status(404).json({ message: 'The attachment was not found.' });
+      res.setHeader('Content-Type', attachment.contentType);
+      res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(attachment.fileName)}`);
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      return res.send(Buffer.from(attachment.data));
+    } catch {
+      return res.status(500).json({ message: 'Could not read the email attachment.' });
+    }
+  });
   try {
     await importLegacyHistory();
     return res.json(await listEmailHistory());
@@ -291,7 +331,7 @@ router.post('/senders/:id/verify', async (req, res) => {
   }
 });
 
-router.post('/send', async (req, res) => {
+router.post('/send', (req, res, next) => emailAttachmentUpload.single('attachment')(req, res, (error) => uploadError(error, req, res, next)), async (req, res) => {
   try {
     const templateHtml = validateTemplate(req.body?.templateHtml);
     if (!hasPlaceholder(templateHtml)) throw new RequestError(400, 'The template must include {{TOTAL}} or at least three underscores.');
@@ -301,9 +341,26 @@ router.post('/send', async (req, res) => {
     if (typeof subject !== 'string' || !subject.trim() || subject.length > 200 || /[\r\n]/.test(subject)) throw new RequestError(400, 'A subject of at most 200 characters is required.');
     if (typeof senderId !== 'string' || !/^[\w-]{1,80}$/.test(senderId)) throw new RequestError(400, 'Select a valid sender account.');
     if (kind !== 'faculty' && kind !== 'test') throw new RequestError(400, 'Email type is invalid.');
-    const recipients = validateRecipients(req.body?.recipients);
+    let recipientData = req.body?.recipients;
+    if (typeof recipientData === 'string') {
+      try {
+        recipientData = JSON.parse(recipientData);
+      } catch {
+        throw new RequestError(400, 'Recipient data is invalid.');
+      }
+    }
+    const recipients = validateRecipients(recipientData);
     const sender = readSenders().find((entry) => entry.id === senderId);
     if (!sender) throw new RequestError(404, 'Sender account was not found.');
+    const uploadedAttachment = req.file;
+    const attachmentFileName = uploadedAttachment ? path.basename(uploadedAttachment.originalname.replace(/\\/g, '/')) : '';
+    if (uploadedAttachment && (!attachmentFileName || /[\r\n]/.test(attachmentFileName))) throw new RequestError(400, 'Attachment filename is invalid.');
+    const attachment: EmailAttachmentInfo | undefined = uploadedAttachment ? {
+      id: randomUUID(),
+      fileName: attachmentFileName,
+      contentType: emailDocumentTypes[path.extname(attachmentFileName).toLowerCase()],
+      size: uploadedAttachment.size,
+    } : undefined;
     const results: Array<Record<string, unknown>> = [];
     const eligible = recipients.filter((recipient) => validEmail(recipient.email));
     for (const recipient of recipients) {
@@ -331,6 +388,9 @@ router.post('/send', async (req, res) => {
             to: recipient.email,
             subject: subject.trim(),
             html: renderRecipient(templateHtml, recipient.total),
+            ...(uploadedAttachment && attachment ? {
+              attachments: [{ filename: attachment.fileName, content: uploadedAttachment.buffer, contentType: attachment.contentType }],
+            } : {}),
           });
           results.push({ ...recipient, status: 'sent', message: 'Email sent.' });
         } catch (error) {
@@ -353,12 +413,17 @@ router.post('/send', async (req, res) => {
       message: typeof result.message === 'string' ? result.message : '',
       kind,
       sentAt,
+      ...(attachment ? { attachment } : {}),
     }));
     let historyWarning: string | undefined;
     try {
       await importLegacyHistory();
+      if (attachment && uploadedAttachment) {
+        await saveEmailAttachment({ ...attachment, data: uploadedAttachment.buffer });
+      }
       await appendEmailHistory(historyEntries);
     } catch {
+      if (attachment) await deleteEmailAttachment(attachment.id).catch(() => undefined);
       historyWarning = 'Emails were processed, but their history could not be saved.';
     }
     return res.json({ results, historyWarning });
