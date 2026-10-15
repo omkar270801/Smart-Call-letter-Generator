@@ -6,6 +6,8 @@ import authRoutes from './routes/auth';
 import letterRoutes from './routes/letters';
 import candidateRoutes from './routes/candidates';
 import emailRoutes from './routes/email';
+import templateRoutes from './routes/templates';
+import emailDraftRoutes from './routes/emailDrafts';
 
 dotenv.config();
 
@@ -20,15 +22,28 @@ app.use('/api/auth', authRoutes);
 app.use('/api/letters', letterRoutes);
 app.use('/api/candidates', candidateRoutes);
 app.use('/api/email', emailRoutes);
+app.use('/api/templates', templateRoutes);
+app.use('/api/email-drafts', emailDraftRoutes);
 
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
 });
 
+app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  if (err?.message === 'Only PDF or Word document attachments are allowed.') {
+    return res.status(400).json({ message: 'Only PDF or Word document attachments are allowed.' });
+  }
+  if (err?.code === 'LIMIT_FILE_SIZE') {
+    return res.status(400).json({ message: 'File size exceeds 10MB limit.' });
+  }
+  console.error('Unhandled error:', err);
+  res.status(500).json({ message: 'Internal server error' });
+});
+
 if (process.env.NODE_ENV === 'production') {
   const clientDistPath = path.join(__dirname, '..', '..', 'client', 'dist');
   app.use(express.static(clientDistPath));
-  app.get('*', (_req, res) => {
+  app.get('/{*path}', (_req, res) => {
     res.sendFile(path.join(clientDistPath, 'index.html'));
   });
 }

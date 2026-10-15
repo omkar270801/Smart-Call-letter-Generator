@@ -1,0 +1,657 @@
+import { Router, Response } from 'express';
+import multer from 'multer';
+import fs from 'fs';
+import path from 'path';
+import PizZip from 'pizzip';
+import Docxtemplater from 'docxtemplater';
+import { prisma } from '../lib/prisma';
+import { AuthRequest, authMiddleware } from '../middleware/auth';
+
+const router = Router();
+
+router.use(authMiddleware);
+
+const documentDir = path.join(__dirname, '../../uploads/templates');
+
+fs.mkdirSync(documentDir, { recursive: true });
+
+const wordUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => {
+      cb(null, documentDir);
+    },
+
+    filename: (_req, file, cb) => {
+      const safeName = file.originalname.replace(
+        /[^a-zA-Z0-9._-]/g,
+        '_'
+      );
+
+      cb(null, `${Date.now()}-${safeName}`);
+    },
+  }),
+
+  limits: {
+    fileSize: 10 * 1024 * 1024,
+  },
+
+  fileFilter: (_req, file, cb) => {
+    const isDocx =
+      file.mimetype ===
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+      file.mimetype === 'application/octet-stream' ||
+      /\.docx$/i.test(file.originalname);
+
+    cb(null, isDocx);
+  },
+});
+
+function handleWordUpload(
+  req: AuthRequest,
+  res: Response,
+  next: (error?: unknown) => void
+) {
+  wordUpload.single('document')(req, res, (error) => {
+    if (error) {
+      const message =
+        (error as { code?: string }).code === 'LIMIT_FILE_SIZE'
+          ? 'The uploaded file exceeds the 10 MB limit.'
+          : 'Unable to upload Word document.';
+      return res.status(400).json({ message });
+    }
+    next();
+  });
+}
+
+const FIELD_OPTIONS = [
+  'candidateName',
+  'applicationNumber',
+  'email',
+  'mobileNumber',
+  'candidateType',
+  'isGovernmentEmployee',
+  'hasDistanceEducation',
+  'hasCGPA',
+  'position',
+  'advertisementNumber',
+  'advertisementDate',
+  'invitationDate',
+  'invitationDay',
+  'reportingTime',
+  'venue',
+  'reportingLocation',
+  'officerName',
+  'officerDesignation',
+  'attendanceDeadline',
+  'selectionProcess',
+  'requiredDocuments',
+];
+
+function detectPlaceholders(filePath: string): string[] {
+  const zip = new PizZip(fs.readFileSync(filePath));
+
+  const xml = Object.keys(zip.files)
+    .filter((name) =>
+      /^word\/(document|header\d+|footer\d+)\.xml$/.test(name)
+    )
+    .map((name) => zip.file(name)?.asText() || '')
+    .join('');
+
+  return [
+    ...new Set(
+      Array.from(
+        xml.matchAll(/{{\s*([\w.-]+)\s*}}/g),
+        (match) => match[1]
+      )
+    ),
+  ];
+}
+
+/* =========================
+   IMPORT WORD TEMPLATE
+========================= */
+
+router.post(
+  '/word/import',
+  handleWordUpload,
+  async (req: AuthRequest, res: Response) => {
+    try {
+      if (!req.file) {
+        return res.status(400).json({
+          message: 'A .docx file is required (maximum 10 MB).',
+        });
+      }
+
+      let placeholders: string[];
+
+      try {
+        placeholders = detectPlaceholders(req.file.path);
+      } catch {
+        fs.unlink(req.file.path, () => undefined);
+
+        return res.status(400).json({
+          message: 'The uploaded file is not a valid DOCX document.',
+        });
+      }
+
+      const documentPath =
+        `/uploads/templates/${req.file.filename}`;
+
+      const result: any = {
+        documentPath,
+        originalName: req.file.originalname,
+        placeholders,
+
+        suggestedMapping: Object.fromEntries(
+          placeholders.map((field) => [
+            field,
+            FIELD_OPTIONS.includes(field) ? field : '',
+          ])
+        ),
+      };
+
+      const maybeName = req.body?.name;
+
+      if (
+        maybeName &&
+        typeof maybeName === 'string' &&
+        maybeName.trim().length > 0
+      ) {
+        try {
+          const mapping = Object.fromEntries(
+            placeholders.map((placeholder) => [
+              placeholder,
+              FIELD_OPTIONS.includes(placeholder)
+                ? placeholder
+                : '',
+            ])
+          );
+
+          const template =
+            await prisma.recruitmentTemplate.create({
+              data: {
+                name: maybeName.trim(),
+
+                description:
+                  typeof req.body.description === 'string'
+                    ? req.body.description
+                    : null,
+
+                type: 'WORD',
+
+                position:
+                  typeof req.body.position === 'string'
+                    ? req.body.position
+                    : null,
+
+                documentPath,
+
+                fieldMapping: mapping,
+
+                templateData: {},
+
+                config: {},
+
+                createdBy: req.userId as string,
+              },
+            });
+
+          result.template = template;
+        } catch (err) {
+          console.warn(
+            'Failed to auto-create template:',
+            err
+          );
+        }
+      }
+
+      return res.status(201).json(result);
+    } catch (error) {
+      return res.status(500).json({
+        message: 'Unable to import Word template',
+        error: (error as Error).message,
+      });
+    }
+  }
+);
+
+/* =========================
+   WORD TEMPLATE PREVIEW
+========================= */
+
+router.post(
+  '/word/preview',
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const {
+        documentPath,
+        fieldMapping = {},
+        templateData = {},
+      } = req.body || {};
+
+      if (
+        typeof documentPath !== 'string' ||
+        !documentPath.startsWith('/uploads/templates/')
+      ) {
+        return res.status(400).json({
+          message: 'A valid imported document is required.',
+        });
+      }
+
+      const filePath = path.join(
+        __dirname,
+        '../..',
+        documentPath.replace(/^\//, '')
+      );
+
+      if (!fs.existsSync(filePath)) {
+        return res.status(404).json({
+          message: 'Word template file is unavailable.',
+        });
+      }
+
+     const sample: Record<string, string> = {
+  ...templateData,
+
+  candidateName: '',
+  applicationNumber: '',
+  position: '',
+  email: '',
+  mobileNumber: '',
+  candidatePhoto: '',
+};
+
+      const values = Object.fromEntries(
+        Object.entries(
+          fieldMapping as Record<string, string>
+        ).map(([placeholder, source]) => [
+          placeholder,
+          String(sample[source] ?? ''),
+        ])
+      );
+
+      const doc = new Docxtemplater(
+        new PizZip(fs.readFileSync(filePath)),
+        {
+          paragraphLoop: true,
+          linebreaks: true,
+          delimiters: {
+            start: '{{',
+            end: '}}',
+          },
+          nullGetter: () => '',
+        }
+      );
+
+      doc.render(values);
+
+      const output = doc.getZip().generate({
+        type: 'nodebuffer',
+        compression: 'DEFLATE',
+      });
+
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+      );
+
+      return res.send(output);
+    } catch (error) {
+      return res.status(400).json({
+        message: 'Unable to render Word preview',
+        error: (error as Error).message,
+      });
+    }
+  }
+);
+
+/* =========================
+   DOWNLOAD WORD TEMPLATE
+========================= */
+
+router.get(
+  '/:id/word/download',
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const template =
+        await prisma.recruitmentTemplate.findFirst({
+          where: {
+            id: String(req.params.id),
+            createdBy: req.userId as string,
+          },
+        });
+
+      if (!template?.documentPath) {
+        return res.status(404).json({
+          message: 'Word template not found',
+        });
+      }
+
+      const filePath = path.join(
+        __dirname,
+        '../..',
+        template.documentPath.replace(/^\//, '')
+      );
+
+      if (!fs.existsSync(filePath)) {
+        return res.status(404).json({
+          message: 'Word template file is unavailable',
+        });
+      }
+
+      return res.download(filePath);
+    } catch (error) {
+      return res.status(500).json({
+        message: 'Unable to download Word template',
+        error: (error as Error).message,
+      });
+    }
+  }
+);
+
+/* =========================
+   GET ALL TEMPLATES
+========================= */
+
+router.get(
+  '/',
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const templates =
+        await prisma.recruitmentTemplate.findMany({
+          where: {
+            createdBy: req.userId as string,
+          },
+
+          orderBy: {
+            updatedAt: 'desc',
+          },
+        });
+
+      return res.json(templates);
+    } catch (error) {
+      return res.status(500).json({
+        message: 'Failed to load templates',
+        error: (error as Error).message,
+      });
+    }
+  }
+);
+
+/* =========================
+   CREATE TEMPLATE
+========================= */
+
+router.post(
+  '/',
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const {
+        name,
+        config,
+        description,
+        type,
+        position,
+        documentPath,
+        fieldMapping,
+        templateData,
+      } = req.body || {};
+
+      if (!name || typeof name !== 'string') {
+        return res.status(400).json({
+          message: 'Template name is required.',
+        });
+      }
+
+      const isWordTemplate = type === 'WORD';
+
+      if (
+        !isWordTemplate &&
+        (!config || typeof config !== 'object')
+      ) {
+        return res.status(400).json({
+          message:
+            'Template configuration is required for application templates.',
+        });
+      }
+
+      if (
+        isWordTemplate &&
+        (typeof documentPath !== 'string' ||
+          !documentPath.startsWith('/uploads/templates/'))
+      ) {
+        return res.status(400).json({
+          message:
+            'Import the Word document before saving the template.',
+        });
+      }
+
+      const template =
+        await prisma.recruitmentTemplate.create({
+          data: {
+            name: name.trim(),
+
+            config:
+              config && typeof config === 'object'
+                ? config
+                : {},
+
+            description:
+              typeof description === 'string'
+                ? description
+                : null,
+
+            type: isWordTemplate
+              ? 'WORD'
+              : 'APPLICATION',
+
+            position:
+              typeof position === 'string'
+                ? position
+                : null,
+
+            documentPath:
+              typeof documentPath === 'string'
+                ? documentPath
+                : null,
+
+            fieldMapping:
+              fieldMapping &&
+              typeof fieldMapping === 'object'
+                ? fieldMapping
+                : {},
+
+            templateData:
+              templateData &&
+              typeof templateData === 'object'
+                ? templateData
+                : {},
+
+            createdBy: req.userId as string,
+          },
+        });
+
+      return res.status(201).json(template);
+    } catch (error) {
+      return res.status(500).json({
+        message: 'Failed to save template',
+        error: (error as Error).message,
+      });
+    }
+  }
+);
+
+/* =========================
+   UPDATE TEMPLATE
+========================= */
+
+router.put(
+  '/:id',
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const {
+        name,
+        config,
+        description,
+        position,
+        documentPath,
+        fieldMapping,
+        templateData,
+      } = req.body || {};
+
+      const updated =
+        await prisma.recruitmentTemplate.updateMany({
+          where: {
+            id: String(req.params.id),
+            createdBy: req.userId as string,
+          },
+
+          data: {
+            ...(typeof name === 'string'
+              ? { name: name.trim() }
+              : {}),
+
+            ...(typeof description === 'string'
+              ? { description }
+              : {}),
+
+            ...(typeof position === 'string'
+              ? { position }
+              : {}),
+
+            ...(typeof documentPath === 'string'
+              ? { documentPath }
+              : {}),
+
+            ...(fieldMapping &&
+            typeof fieldMapping === 'object'
+              ? { fieldMapping }
+              : {}),
+
+            ...(templateData &&
+            typeof templateData === 'object'
+              ? { templateData }
+              : {}),
+
+            ...(config &&
+            typeof config === 'object'
+              ? { config }
+              : {}),
+          },
+        });
+
+      if (!updated.count) {
+        return res.status(404).json({
+          message: 'Template not found',
+        });
+      }
+
+      const template =
+        await prisma.recruitmentTemplate.findUnique({
+          where: {
+            id: String(req.params.id),
+          },
+        });
+
+      return res.json(template);
+    } catch (error) {
+      return res.status(500).json({
+        message: 'Failed to update template',
+        error: (error as Error).message,
+      });
+    }
+  }
+);
+
+/* =========================
+   DUPLICATE TEMPLATE
+========================= */
+
+router.post(
+  '/:id/duplicate',
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const original =
+        await prisma.recruitmentTemplate.findFirst({
+          where: {
+            id: String(req.params.id),
+            createdBy: req.userId as string,
+          },
+        });
+
+      if (!original) {
+        return res.status(404).json({
+          message: 'Template not found',
+        });
+      }
+
+      const duplicate =
+        await prisma.recruitmentTemplate.create({
+          data: {
+            name: `${original.name} (Copy)`,
+
+            config: original.config as any,
+
+            description: original.description,
+
+            type: original.type,
+
+            position: original.position,
+
+            documentPath: original.documentPath,
+
+            fieldMapping:
+              original.fieldMapping as any,
+
+            templateData:
+              original.templateData as any,
+
+            createdBy: req.userId as string,
+          },
+        });
+
+      return res.status(201).json(duplicate);
+    } catch (error) {
+      return res.status(500).json({
+        message: 'Failed to duplicate template',
+        error: (error as Error).message,
+      });
+    }
+  }
+);
+
+/* =========================
+   DELETE TEMPLATE
+========================= */
+
+router.delete(
+  '/:id',
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const deleted =
+        await prisma.recruitmentTemplate.deleteMany({
+          where: {
+            id: String(req.params.id),
+            createdBy: req.userId as string,
+          },
+        });
+
+      if (!deleted.count) {
+        return res.status(404).json({
+          message: 'Template not found',
+        });
+      }
+
+      return res.json({
+        message: 'Template deleted',
+      });
+    } catch (error) {
+      return res.status(500).json({
+        message: 'Failed to delete template',
+        error: (error as Error).message,
+      });
+    }
+  }
+);
+
+export default router;

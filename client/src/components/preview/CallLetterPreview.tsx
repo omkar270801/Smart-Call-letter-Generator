@@ -51,8 +51,7 @@ export function CallLetterPreview({ data, pageNumber = 1, totalPages = 1, showFo
 
   return (
     <div className="call-letter-page shadow-lg mx-auto" id="call-letter-preview">
-      <p className="letter-greeting">Dear Applicant,</p>
-      <p>&nbsp;</p>
+      <p className="letter-greeting">Dear {data.candidateName || 'Applicant'},</p>
 
       <ol className="numbered-list" start={1}>
         <li>
@@ -84,12 +83,6 @@ export function CallLetterPreview({ data, pageNumber = 1, totalPages = 1, showFo
                   </span>
                 )}
               </div>
-              {!photoSrc && (
-                <>
-                  <div>Affix your recent colour passport size photograph</div>
-                  <div>(35 mm x 45 mm)</div>
-                </>
-              )}
             </td>
           </tr>
           <tr>
@@ -121,22 +114,11 @@ export function CallLetterPreview({ data, pageNumber = 1, totalPages = 1, showFo
         ))}
       </ol>
 
-      <p>&nbsp;</p>
-      <p>&nbsp;</p>
-
       <div className="signature-block">
-        <p style={{ paddingLeft: '6480', textAlign: 'left' as const, marginLeft: 'auto', width: 'fit-content', marginRight: 0 }}>
-          Yours sincerely,
-        </p>
+        <p>Yours sincerely,</p>
         <p className="sd-line">-SD-</p>
         <p className="officer-designation">{data.officerDesignation}</p>
       </div>
-
-      {data.qrCode && (
-        <div style={{ position: 'absolute', bottom: '30mm', left: '30mm' }}>
-          <img src={data.qrCode} alt="QR Code" width={60} height={60} />
-        </div>
-      )}
 
       {showFooter && (
         <div className="page-footer">

@@ -101,6 +101,29 @@ body {
   position: relative;
 }
 
+.preview-paper-frame {
+  min-width: 210mm;
+  padding-bottom: 2rem;
+}
+
+.preview-paper-frame .word-preview,
+.preview-paper-frame .call-letter-page {
+  width: 210mm;
+  min-height: 297mm;
+  margin: 0 auto;
+  background: white;
+  box-sizing: border-box;
+  box-shadow: 0 0.5rem 1.5rem rgba(15, 23, 42, 0.08);
+}
+
+.preview-paper-frame .word-preview {
+  padding: 25.4mm 20.8mm 25.4mm 30mm;
+}
+
+.preview-paper-frame .call-letter-page {
+  margin: 0 auto;
+}
+
 .call-letter-page .letter-greeting {
   margin-bottom: 8pt;
 }
@@ -136,6 +159,10 @@ body {
   border-collapse: collapse;
   margin: 12pt 0;
   table-layout: fixed;
+}
+
+.call-letter-page .details-table tr {
+  height: 13mm;
 }
 
 .call-letter-page .details-table td {
@@ -181,9 +208,13 @@ body {
 }
 
 .call-letter-page .signature-block {
-  margin-top: 24pt;
+  margin-top: 18pt;
   text-align: right;
   padding-right: 0;
+}
+
+.call-letter-page .signature-block p {
+  margin: 0;
 }
 
 .call-letter-page .signature-block .sd-line {

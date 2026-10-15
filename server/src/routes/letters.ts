@@ -3,13 +3,56 @@ import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
 import PDFDocument from 'pdfkit';
+import PizZip from 'pizzip';
+import Docxtemplater from 'docxtemplater';
+import type mammothType from 'mammoth';
+// Lazy-load mammoth (and its transitive deps like underscore).
+// If mammoth cannot be resolved at server-boot time (package install issues),
+// the server still starts, and Word template upload/import still works.
+// Only DOCX->PDF conversion will error at call time.
+let _mammoth: typeof mammothType | null = null;
+let _mammothLoadError: string | null = null;
+try {
+  _mammoth = require('mammoth') as typeof mammothType;
+} catch (e: any) {
+  _mammothLoadError = String(e?.message || e || 'Failed to load mammoth');
+  _mammoth = null;
+}
+const getMammoth = (): typeof mammothType => {
+  if (!_mammoth) throw new Error(`Mammoth is unavailable (${_mammothLoadError || 'module not loaded'}). DOCX-to-PDF conversion cannot run.`);
+  return _mammoth;
+};
+import puppeteer from 'puppeteer';
 import { prisma } from '../lib/prisma';
 import { AuthRequest, authMiddleware } from '../middleware/auth';
+import { generateLettersByApplications, convertDocxToPdf } from '../lib/generator';
+
+function serializeError(error: unknown): string {
+  try {
+    if (error === null || error === undefined) return 'Unknown error';
+    if (typeof error === 'string') return error;
+    const e: any = error;
+    const parts: string[] = [];
+    if (e.message) parts.push(String(e.message));
+    if (e.code) parts.push(`[Code: ${e.code}]`);
+    if (e.meta && typeof e.meta === 'object') parts.push(`Meta: ${JSON.stringify(e.meta)}`);
+    if (e.target) parts.push(`Target: ${String(e.target)}`);
+    if (Array.isArray(e.issues) && e.issues.length > 0) {
+      parts.push(`Issues: ${e.issues.map((i: any) => JSON.stringify(i)).join(' | ')}`);
+    }
+    if (parts.length === 0) parts.push(JSON.stringify(error).slice(0, 1000));
+    return parts.join(' ');
+  } catch {
+    try { return String((error as any)?.message || error); } catch { return 'Unknown error'; }
+  }
+}
 
 const router = Router();
 
 const uploadDir = path.join(__dirname, '../../uploads');
 if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
+const generatedDocumentDir = path.join(uploadDir, 'generated');
+if (!fs.existsSync(generatedDocumentDir)) fs.mkdirSync(generatedDocumentDir, { recursive: true });
 
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => cb(null, uploadDir),
@@ -227,6 +270,8 @@ function getVisibleParagraphs(data: any): { id: string; content: string; bold?: 
   return result;
 }
 
+// DOCX->PDF conversion logic moved to `server/src/lib/generator.ts` and imported above.
+
 router.get('/', async (req: AuthRequest, res: Response) => {
   try {
     const { status, position, search } = req.query;
@@ -245,7 +290,23 @@ router.get('/', async (req: AuthRequest, res: Response) => {
     });
     res.json(letters);
   } catch (error) {
-    res.status(500).json({ message: 'Failed to fetch letters' });
+    res.status(500).json({ message: 'Failed to fetch letters', error: serializeError(error) });
+  }
+});
+
+router.delete('/', async (req: AuthRequest, res: Response) => {
+  try {
+    const status = String(req.query.status || '');
+    if (status !== 'generated') {
+      return res.status(400).json({ message: 'Only generated letters can be deleted in bulk' });
+    }
+
+    const deleted = await prisma.callLetter.deleteMany({
+      where: { createdBy: req.userId as string, status: 'generated' },
+    });
+    res.json({ message: `${deleted.count} generated letters deleted`, count: deleted.count });
+  } catch (error) {
+    res.status(500).json({ message: 'Failed to delete generated letters', error: serializeError(error) });
   }
 });
 
@@ -257,31 +318,62 @@ router.get('/:id', async (req: AuthRequest, res: Response) => {
     if (!letter || letter.createdBy !== req.userId) return res.status(404).json({ message: 'Letter not found' });
     res.json(letter);
   } catch (error) {
-    res.status(500).json({ message: 'Failed to fetch letter' });
+    res.status(500).json({ message: 'Failed to fetch letter', error: serializeError(error) });
   }
 });
 
 router.post('/', async (req: AuthRequest, res: Response) => {
   try {
-    const letter = await prisma.callLetter.create({ data: { ...(req.body as any), createdBy: req.userId as string } });
+    const { id: _id, _id: _legacyId, photoPreview: _photoPreview, ...body } = req.body as any;
+    const data = {
+      ...body,
+      createdBy: req.userId as string,
+      selectionProcess: Array.isArray(body.selectionProcess) ? body.selectionProcess : [],
+      requiredDocuments: Array.isArray(body.requiredDocuments) ? body.requiredDocuments : [],
+      customDocuments: Array.isArray(body.customDocuments) ? body.customDocuments : [],
+      clauseToggles: body.clauseToggles && typeof body.clauseToggles === 'object'
+        ? body.clauseToggles
+        : { ...CLAUSE_DEFAULTS },
+      paragraphOverrides: body.paragraphOverrides && typeof body.paragraphOverrides === 'object'
+        ? body.paragraphOverrides
+        : {},
+    };
+    const letter = await prisma.callLetter.create({ data });
     res.status(201).json(letter);
   } catch (error) {
-    res.status(500).json({ message: 'Failed to create letter', error: (error as Error).message });
+    res.status(500).json({ message: 'Failed to create letter', error: serializeError(error) });
   }
 });
 
 router.put('/:id', async (req: AuthRequest, res: Response) => {
   try {
+    const body = req.body as any;
+    const {
+      createdBy: _createdBy,
+      id: _id,
+      _id: _legacyId,
+      photoPreview: _photoPreview,
+      createdAt: _createdAt,
+      updatedAt: _updatedAt,
+      ...rest
+    } = body;
+    const data: any = { ...rest };
+    if (Array.isArray(body.selectionProcess)) data.selectionProcess = body.selectionProcess;
+    if (Array.isArray(body.requiredDocuments)) data.requiredDocuments = body.requiredDocuments;
+    if (Array.isArray(body.customDocuments)) data.customDocuments = body.customDocuments;
+    if (body.clauseToggles && typeof body.clauseToggles === 'object') data.clauseToggles = body.clauseToggles;
+    if (body.paragraphOverrides && typeof body.paragraphOverrides === 'object') data.paragraphOverrides = body.paragraphOverrides;
+
     const updated = await prisma.callLetter.updateMany({
       where: { id: String(req.params.id), createdBy: req.userId as string },
-      data: req.body as any,
+      data,
     });
     if (updated.count === 0) return res.status(404).json({ message: 'Letter not found' });
 
     const letter = await prisma.callLetter.findUnique({ where: { id: String(req.params.id) } });
     res.json(letter);
   } catch (error) {
-    res.status(500).json({ message: 'Failed to update letter' });
+    res.status(500).json({ message: 'Failed to update letter', error: serializeError(error) });
   }
 });
 
@@ -301,7 +393,7 @@ router.post('/:id/duplicate', async (req: AuthRequest, res: Response) => {
     });
     res.status(201).json(duplicate);
   } catch (error) {
-    res.status(500).json({ message: 'Failed to duplicate letter' });
+    res.status(500).json({ message: 'Failed to duplicate letter', error: serializeError(error) });
   }
 });
 
@@ -313,7 +405,7 @@ router.delete('/:id', async (req: AuthRequest, res: Response) => {
     if (deleted.count === 0) return res.status(404).json({ message: 'Letter not found' });
     res.json({ message: 'Letter deleted' });
   } catch (error) {
-    res.status(500).json({ message: 'Failed to delete letter' });
+    res.status(500).json({ message: 'Failed to delete letter', error: serializeError(error) });
   }
 });
 
@@ -324,262 +416,31 @@ router.post('/upload-photo', upload.single('photo'), (req: AuthRequest, res: Res
 
 router.post('/generate-by-applications', async (req: AuthRequest, res: Response) => {
   try {
-    const { applicationNumbers, template } = req.body as { applicationNumbers?: string[]; template?: any };
+    const { applicationNumbers, templateId } = req.body as { applicationNumbers?: string[]; templateId?: string };
     if (!applicationNumbers || !Array.isArray(applicationNumbers) || applicationNumbers.length === 0) {
       return res.status(400).json({ message: 'applicationNumbers (string[]) required' });
     }
-
-    const tpl = template || {};
-    const clauseToggles = { ...CLAUSE_DEFAULTS, ...(tpl.clauseToggles || {}) };
-
-    const created: any[] = [];
-    for (const appNoRaw of applicationNumbers) {
-      const appNo = String(appNoRaw || '').trim();
-      if (!appNo) continue;
-
-      const candidate = await prisma.candidate.findUnique({ where: { applicationNumber: appNo } });
-      if (!candidate) continue;
-
-      const existing = await prisma.callLetter.findFirst({
-        where: { applicationNumber: appNo, createdBy: req.userId as string },
-      });
-
-      const baseData = {
-        applicationNumber: candidate.applicationNumber,
-        candidateName: candidate.name,
-        position: candidate.position || tpl.position || 'Junior Assistant (Admin)',
-        advertisementNumber: tpl.advertisementNumber || 'Admn/Rectt/2026/15',
-        advertisementDate: tpl.advertisementDate || '27 May 2026',
-        invitationDate: tpl.invitationDate || '',
-        invitationDay: tpl.invitationDay || '',
-        reportingTime: tpl.reportingTime || '09:00 AM',
-        venue: tpl.venue || '',
-        reportingLocation: tpl.reportingLocation || candidate.position || 'IIM Mumbai',
-        officerName: tpl.officerName || '',
-        officerDesignation: tpl.officerDesignation || 'Senior Executive Officer (Admin & HR)',
-        attendanceDeadline: tpl.attendanceDeadline || '',
-        email: candidate.email || tpl.email || '',
-        mobileNumber: candidate.mobile || tpl.mobileNumber || '',
-        selectionProcess: (tpl.selectionProcess && Array.isArray(tpl.selectionProcess))
-          ? tpl.selectionProcess
-          : ['Written Test', 'Computer Based Skill Test', 'Viva'],
-        requiredDocuments: (tpl.requiredDocuments && Array.isArray(tpl.requiredDocuments))
-          ? tpl.requiredDocuments
-          : ['Marksheet', 'Degree Certificate', 'Identity Proof'],
-        customDocuments: (tpl.customDocuments && Array.isArray(tpl.customDocuments))
-          ? tpl.customDocuments
-          : [],
-        clauseToggles,
-        paragraphOverrides: (tpl.paragraphOverrides && typeof tpl.paragraphOverrides === 'object')
-          ? tpl.paragraphOverrides
-          : {},
-        isGovernmentEmployee: !!candidate.isGovernmentEmployee,
-        hasDistanceEducation: !!candidate.hasDistanceEducation,
-        hasCGPA: !!candidate.hasCGPA,
-        candidateType: candidate.candidateType || 'experienced',
-        status: 'generated',
-        createdBy: req.userId,
-      };
-
-      if (existing) {
-        const updated = await prisma.callLetter.update({
-          where: { id: existing.id },
-          data: baseData as any,
-        });
-        created.push(updated);
-      } else {
-        const letter = await prisma.callLetter.create({ data: baseData as any });
-        created.push(letter);
-      }
+    if (!templateId || typeof templateId !== 'string') {
+      return res.status(400).json({ message: 'Select a saved recruitment template before generating letters.' });
     }
 
+    const created = await generateLettersByApplications(applicationNumbers, templateId, req.userId as string);
     res.json({ message: `${created.length} letters generated`, letters: created });
   } catch (error) {
     console.error(error);
-    res.status(500).json({ message: 'Failed to generate letters', error: (error as Error).message });
+    res.status(500).json({ message: 'Failed to generate letters', error: serializeError(error) });
   }
 });
 
-function drawLetterPDF(letter: any): Buffer {
-  return new Promise<Buffer>((resolve, reject) => {
-    try {
-      const doc = new PDFDocument({ size: 'A4', margin: 60, bufferPages: true });
-      const chunks: Buffer[] = [];
-      doc.on('data', (c) => chunks.push(c));
-      doc.on('end', () => resolve(Buffer.concat(chunks)));
-      doc.on('error', reject);
+router.get('/:id/docx', async (req: AuthRequest, res: Response) => {
+  const letter = await prisma.callLetter.findFirst({ where: { id: String(req.params.id), createdBy: req.userId as string } });
+  if (!letter?.generatedDocxPath) return res.status(404).json({ message: 'Generated Word letter not found.' });
+  const filePath = path.join(__dirname, '../..', letter.generatedDocxPath.replace(/^\//, ''));
+  if (!fs.existsSync(filePath)) return res.status(404).json({ message: 'Generated Word letter file is unavailable.' });
+  res.download(filePath, `CallLetter_${letter.applicationNumber}.docx`);
+});
 
-      const pageWidth = doc.page.width;
-      const margin = doc.page.margins.left as number;
-      const contentWidth = pageWidth - (doc.page.margins.left as number) - (doc.page.margins.right as number);
-
-      const templateVars = buildTemplateVars(letter);
-      const visibleParagraphs = getVisibleParagraphs(letter);
-      const selectionText = formatSelectionProcess(letter.selectionProcess || []);
-      const invitationDisplay = letter.invitationDay
-        ? `${letter.invitationDate || ''} (${letter.invitationDay})`
-        : letter.invitationDate || '';
-      const venueFull = [letter.venue, letter.reportingLocation].filter(Boolean).join(', ');
-      const candidateDisplayName = letter.candidateName || 'Applicant';
-
-      const renderPageDecorations = () => {
-        const pages = doc.bufferedPageRange();
-        for (let i = 0; i < pages.count; i++) {
-          doc.switchToPage(pages.start + i);
-          doc.font('Helvetica').fontSize(9).fillColor('#888888');
-          doc.text(
-            `Page ${i + 1} of ${pages.count}`,
-            doc.page.margins.left as number,
-            doc.page.height - 40,
-            { align: 'center', width: contentWidth }
-          );
-        }
-      };
-
-      const ensureSpace = (needed: number) => {
-        const bottomMargin = 70;
-        if (doc.y + needed > doc.page.height - bottomMargin) {
-          doc.addPage();
-        }
-      };
-
-      doc.font('Times-Roman').fontSize(11).fillColor('#222222');
-
-      const greeting = `Dear ${candidateDisplayName},`;
-      doc.font('Times-Roman').fontSize(11).fillColor('#222222').text(greeting, margin, doc.y);
-      doc.moveDown(1.6);
-
-      const intro1 = `With reference to your application for the position of `;
-      const posBold = `${letter.position || ''}`;
-      const intro2 = ` at ${letter.reportingLocation || ''} in response to the Institute Advertisement No. `;
-      const advBold = `${letter.advertisementNumber || ''} dated ${letter.advertisementDate || ''}`;
-      const intro3 = `, you are requested to appear for a ${selectionText} as per the following schedule:`;
-
-      ensureSpace(60);
-      doc.font('Times-Roman').fontSize(11).fillColor('#222222');
-      doc.text(`1. `, { continued: true, indent: 0 });
-      doc.text(intro1, { continued: true });
-      doc.font('Times-Bold').text(posBold, { continued: true });
-      doc.font('Times-Roman').text(intro2, { continued: true });
-      doc.font('Times-Bold').text(advBold, { continued: true });
-      doc.font('Times-Roman').text(intro3);
-
-      doc.moveDown(1.2);
-
-      // Build details table + photo
-      const photoWidth = 108;
-      const photoHeight = 130;
-      const tableEndX = pageWidth - (doc.page.margins.right as number) - photoWidth - 16;
-      const tableStartY = doc.y;
-
-      const rows: [string, string][] = [
-        ['Application No.', letter.applicationNumber || ''],
-        ['Date of Invitation', invitationDisplay],
-        ['Reporting Time', letter.reportingTime || ''],
-        ['Venue for reporting', venueFull],
-      ];
-      const labelW = 140;
-      const valueW = tableEndX - margin - labelW;
-      const rowH = 30;
-
-      // Outer border
-      doc.lineWidth(1).strokeColor('#999999');
-      doc.undash();
-      doc.rect(margin, tableStartY, contentWidth, Math.max(photoHeight, rowH * rows.length)).stroke();
-
-      // Vertical separator for photo
-      doc.moveTo(tableEndX + 1, tableStartY)
-        .lineTo(tableEndX + 1, tableStartY + Math.max(photoHeight, rowH * rows.length))
-        .stroke();
-
-      // Row lines and content
-      for (let i = 0; i < rows.length; i++) {
-        const y = tableStartY + i * rowH;
-        // Horizontal row separator (except above first row)
-        if (i > 0) {
-          doc.moveTo(margin, y).lineTo(tableEndX, y).strokeColor('#cccccc').stroke();
-        }
-        // Label cell bg
-        doc.save();
-        doc.fillColor('#f4f6fa');
-        doc.rect(margin, y, labelW, rowH).fill();
-        doc.restore();
-
-        // Label
-        doc.font('Helvetica-Bold').fontSize(9.5).fillColor('#333333');
-        doc.text(rows[i][0], margin + 8, y + 9, { width: labelW - 16, lineGap: 2 });
-
-        // Value
-        doc.font('Times-Roman').fontSize(10.5).fillColor('#111111');
-        doc.text(rows[i][1], margin + labelW + 8, y + 9, { width: valueW - 16, lineGap: 2 });
-      }
-
-      // Photo placeholder
-      const photoX = tableEndX + 2;
-      const photoY = tableStartY + 2;
-      const innerW = photoWidth - 4;
-      const innerH = photoHeight - 4;
-
-      doc.save();
-      doc.fillColor('#ffffff');
-      doc.rect(photoX, photoY, innerW, innerH).fill();
-      doc.strokeColor('#bbbbbb').lineWidth(0.5);
-      doc.rect(photoX, photoY, innerW, innerH).stroke();
-      doc.font('Helvetica').fontSize(8).fillColor('#666666');
-      const photoText1 = 'Affix your recent colour';
-      const photoText2 = 'passport size photograph';
-      const photoText3 = '(35 mm x 45 mm)';
-      const px = photoX + innerW / 2;
-      doc.text(photoText1, photoX, photoY + innerH / 2 - 18, { align: 'center', width: innerW });
-      doc.text(photoText2, { align: 'center', width: innerW });
-      doc.text(photoText3, { align: 'center', width: innerW });
-      doc.restore();
-
-      doc.y = Math.max(tableStartY + photoHeight, tableStartY + rowH * rows.length) + 18;
-
-      // Numbered paragraphs starting from 2
-      let numIndex = 2;
-      for (const para of visibleParagraphs) {
-        ensureSpace(50);
-        const plain = stripHtmlToPlain(para.content);
-        const numLabel = `${numIndex}. `;
-        doc.font('Times-Roman').fontSize(11).fillColor('#222222');
-        if (para.bold) {
-          doc.text(numLabel, { continued: true });
-          doc.font('Times-Bold').text(plain);
-        } else {
-          doc.text(numLabel, { continued: true });
-          doc.text(plain);
-        }
-        doc.moveDown(0.7);
-        numIndex += 1;
-      }
-
-      doc.moveDown(2);
-
-      // Signature block - align right
-      ensureSpace(100);
-      const sigWidth = 220;
-      const sigX = pageWidth - (doc.page.margins.right as number) - sigWidth;
-      doc.font('Times-Roman').fontSize(11).fillColor('#222222');
-      doc.text('Yours sincerely,', sigX, doc.y, { width: sigWidth });
-      doc.moveDown(0.4);
-      doc.text('-SD-', sigX, doc.y, { width: sigWidth });
-      doc.moveDown(1.2);
-      if (letter.officerName) {
-        doc.font('Times-Bold').fontSize(11).text(letter.officerName, sigX, doc.y, { width: sigWidth });
-        doc.moveDown(0.2);
-      }
-      doc.font('Times-Bold').fontSize(11).text(letter.officerDesignation || '', sigX, doc.y, { width: sigWidth });
-      doc.text(letter.reportingLocation || '', sigX, doc.y, { width: sigWidth });
-
-      renderPageDecorations();
-      doc.end();
-    } catch (err) {
-      reject(err);
-    }
-  }) as any;
-}
+// Legacy PDF renderer removed — generation is fully template-driven.
 
 router.get('/:id/pdf', async (req: AuthRequest, res: Response) => {
   try {
@@ -587,22 +448,120 @@ router.get('/:id/pdf', async (req: AuthRequest, res: Response) => {
       where: { id: String(req.params.id) },
     });
     if (!letter || letter.createdBy !== req.userId) return res.status(404).json({ message: 'Letter not found' });
+    // Only allow Word-template driven generation. If the letter already has generated PDF/Docx, serve it.
+    if (!letter.templateId) {
+      return res.status(400).json({ message: 'This letter was not generated from a Word template. Generate using a saved template first.' });
+    }
 
-    const buffer = await drawLetterPDF(letter);
+    // Ensure template exists and regenerate if generated files are missing
+    const template = await prisma.recruitmentTemplate.findFirst({ where: { id: letter.templateId, createdBy: req.userId as string } });
+    if (!template) return res.status(404).json({ message: 'Associated template not found' });
 
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader(
-      'Content-Disposition',
-      `attachment; filename="CallLetter_${letter.applicationNumber || letter.id}.pdf"`
-    );
-    res.setHeader('Content-Length', buffer.length);
-    res.send(buffer);
+    // A generated DOCX is the layout source of truth. Re-export it so older
+    // letters also benefit from the table-width preserving PDF converter.
+    if (letter.generatedPdfPath && !letter.generatedDocxPath) {
+      const pdfFilePath = path.join(__dirname, '../..', letter.generatedPdfPath.replace(/^\//, ''));
+      if (fs.existsSync(pdfFilePath)) {
+        const buffer = fs.readFileSync(pdfFilePath);
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `attachment; filename="CallLetter_${letter.applicationNumber || letter.id}.pdf"`);
+        res.setHeader('Content-Length', buffer.length);
+        return res.send(buffer);
+      }
+    }
+
+    // If a generated DOCX exists, convert it on-the-fly and return
+    if (letter.generatedDocxPath) {
+      const docxFilePath = path.join(__dirname, '../..', letter.generatedDocxPath.replace(/^\//, ''));
+      if (fs.existsSync(docxFilePath)) {
+        const tempPdfPath = path.join(generatedDocumentDir, `temp-${Date.now()}-${letter.id}.pdf`);
+        try {
+          await convertDocxToPdf(docxFilePath, tempPdfPath);
+          const buffer = fs.readFileSync(tempPdfPath);
+          res.setHeader('Content-Type', 'application/pdf');
+          res.setHeader('Content-Disposition', `attachment; filename="CallLetter_${letter.applicationNumber || letter.id}.pdf"`);
+          res.setHeader('Content-Length', buffer.length);
+          res.send(buffer);
+          fs.unlink(tempPdfPath, () => undefined);
+          return;
+        } catch (pdfErr) {
+          console.warn('DOCX-to-PDF conversion failed:', pdfErr);
+          return res.status(500).json({ message: 'Failed to convert DOCX to PDF', error: String(pdfErr) });
+        }
+      }
+    }
+
+    // As a last step, regenerate the letter using the saved template and serve the newly created file
+    try {
+      const created = await generateLettersByApplications([letter.applicationNumber], String(letter.templateId), req.userId as string);
+      if (created && created.length > 0) {
+        const updated = await prisma.callLetter.findUnique({ where: { id: created[0].id } });
+        if (updated?.generatedPdfPath) {
+          const buffer = fs.readFileSync(path.join(__dirname, '../..', updated.generatedPdfPath.replace(/^\//, '')));
+          res.setHeader('Content-Type', 'application/pdf');
+          res.setHeader('Content-Disposition', `attachment; filename="CallLetter_${updated.applicationNumber || updated.id}.pdf"`);
+          res.setHeader('Content-Length', buffer.length);
+          return res.send(buffer);
+        }
+        if (updated?.generatedDocxPath) {
+          const tempPdfPath = path.join(generatedDocumentDir, `temp-${Date.now()}-${updated.id}.pdf`);
+          try {
+            await convertDocxToPdf(path.join(__dirname, '../..', updated.generatedDocxPath.replace(/^\//, '')), tempPdfPath);
+            const buffer = fs.readFileSync(tempPdfPath);
+            res.setHeader('Content-Type', 'application/pdf');
+            res.setHeader('Content-Disposition', `attachment; filename="CallLetter_${updated.applicationNumber || updated.id}.pdf"`);
+            res.setHeader('Content-Length', buffer.length);
+            res.send(buffer);
+            fs.unlink(tempPdfPath, () => undefined);
+            return;
+          } catch (pdfErr) {
+            console.warn('On-demand DOCX-to-PDF conversion failed:', pdfErr);
+            return res.status(500).json({ message: 'Failed to convert DOCX to PDF', error: String(pdfErr) });
+          }
+        }
+      }
+      return res.status(500).json({ message: 'Failed to regenerate letter from template' });
+    } catch (err) {
+      console.error('Regeneration error:', err);
+      return res.status(500).json({ message: 'Failed to regenerate letter from template', error: String(err) });
+    }
   } catch (error) {
     console.error('PDF generation error:', error);
     res.status(500).json({
       message: 'Failed to generate PDF',
-      error: (error as Error).message,
+      error: serializeError(error),
     });
+  }
+});
+
+router.post('/fix-all-drafts', async (req: AuthRequest, res: Response) => {
+  try {
+    const drafts = await prisma.callLetter.findMany({
+      where: { createdBy: req.userId as string, status: 'draft', templateId: { not: null } },
+    });
+    if (drafts.length === 0) {
+      return res.json({ message: 'No drafts to fix.', count: 0 });
+    }
+
+    const grouped = new Map<string, string[]>();
+    for (const d of drafts) {
+      const tid = String(d.templateId || '');
+      if (!tid) continue;
+      const arr = grouped.get(tid) || [];
+      arr.push(d.applicationNumber);
+      grouped.set(tid, arr);
+    }
+
+    let totalFixed = 0;
+    for (const [templateId, applicationNumbers] of grouped) {
+      const created = await generateLettersByApplications(applicationNumbers, templateId, req.userId as string);
+      totalFixed += created.length;
+    }
+
+    res.json({ message: `${totalFixed} draft(s) fixed`, count: totalFixed });
+  } catch (error) {
+    console.error('Fix all drafts error:', error);
+    res.status(500).json({ message: 'Failed to fix drafts', error: serializeError(error) });
   }
 });
 

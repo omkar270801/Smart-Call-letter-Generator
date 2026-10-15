@@ -1,12 +1,7 @@
-import { useRef, useCallback, useEffect, useState } from 'react';
-import html2canvas from 'html2canvas';
-import jsPDF from 'jspdf';
-import QRCode from 'qrcode';
+import { useCallback, useEffect, useState } from 'react';
 import {
   Download,
   Printer,
-  Mail,
-  Copy,
   Save,
   FileDown,
 } from 'lucide-react';
@@ -14,51 +9,65 @@ import { Button } from '@/components/ui/button';
 import { LetterForm } from '@/components/form/LetterForm';
 import { CallLetterPreview } from '@/components/preview/CallLetterPreview';
 import { useAppStore } from '@/store/useAppStore';
-import { lettersApi, emailApi } from '@/lib/api';
+import { lettersApi, templatesApi } from '@/lib/api';
 
 export function CreateLetterPage() {
-  const { letterData, setLetterData, setLastSaved, isDirty, lastSaved } = useAppStore();
-  const previewRef = useRef<HTMLDivElement>(null);
+  const { letterData, setLetterData, setLastSaved, isDirty, lastSaved, activeTemplateId, setActiveTemplateId } = useAppStore();
   const [saving, setSaving] = useState(false);
   const [generating, setGenerating] = useState(false);
 
-  const autoSave = useCallback(async () => {
-    if (!isDirty || !letterData.applicationNumber) return;
-    try {
-      if (letterData._id) {
-        await lettersApi.update(letterData._id, { ...letterData, status: 'draft' });
-      } else {
-        const res = await lettersApi.create({ ...letterData, status: 'draft' });
-        setLetterData({ _id: res.data._id });
-      }
+  const getLetterId = (letter: typeof letterData) => letter._id || letter.id;
+
+  const saveLetter = useCallback(async (status: 'draft' | 'generated' = 'draft') => {
+    const letterId = getLetterId(letterData);
+    const { id: _id, _id: _legacyId, photoPreview: _photoPreview, ...data } = letterData;
+    const payload = { ...data, status };
+
+    if (letterId) {
+      await lettersApi.update(letterId, payload);
+      setLetterData({ _id: letterId, status });
       setLastSaved(new Date().toLocaleTimeString());
-    } catch {
-      /* auto-save silently fails if offline */
+      return letterId;
     }
-  }, [isDirty, letterData, setLetterData, setLastSaved]);
+
+    const res = await lettersApi.create(payload);
+    const savedId = res.data.id || res.data._id;
+    if (!savedId) throw new Error('The server did not return a letter ID.');
+    setLetterData({ _id: savedId, status });
+    setLastSaved(new Date().toLocaleTimeString());
+    return savedId;
+  }, [letterData, setLetterData, setLastSaved]);
+
+  const autoSave = useCallback(async () => {
+    if (!isDirty || !letterData.applicationNumber || saving || generating) return;
+    try {
+      await saveLetter('draft');
+    } catch {
+      /* Auto-save will try again after the next edit or interval. */
+    }
+  }, [isDirty, letterData.applicationNumber, saving, generating, saveLetter]);
 
   useEffect(() => {
     const interval = setInterval(autoSave, 30000);
     return () => clearInterval(interval);
   }, [autoSave]);
 
-  const generatePDF = async () => {
-    const element = document.getElementById('call-letter-preview');
-    if (!element) return null;
-    const canvas = await html2canvas(element, { scale: 2, useCORS: true, logging: false });
-    const imgData = canvas.toDataURL('image/png');
-    const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-    const pdfWidth = pdf.internal.pageSize.getWidth();
-    const pdfHeight = (canvas.height * pdfWidth) / canvas.width;
-    pdf.addImage(imgData, 'PNG', 0, 0, pdfWidth, pdfHeight);
-    return pdf;
-  };
-
   const handleDownloadPDF = async () => {
     setGenerating(true);
     try {
-      const pdf = await generatePDF();
-      if (pdf) pdf.save(`CallLetter-${letterData.applicationNumber}.pdf`);
+      const letterId = await saveLetter(letterData.status === 'generated' ? 'generated' : 'draft');
+      const response = await lettersApi.downloadPdf(letterId);
+      const url = URL.createObjectURL(response.data);
+      const downloadLink = document.createElement('a');
+      downloadLink.href = url;
+      downloadLink.download = `CallLetter-${letterData.applicationNumber || 'draft'}.pdf`;
+      document.body.appendChild(downloadLink);
+      downloadLink.click();
+      downloadLink.remove();
+      URL.revokeObjectURL(url);
+    } catch (error: any) {
+      const detail = error?.response?.data?.message || error?.message || 'Please try again.';
+      alert(`PDF download failed: ${detail}`);
     } finally {
       setGenerating(false);
     }
@@ -71,15 +80,41 @@ export function CreateLetterPage() {
   const handleSave = async () => {
     setSaving(true);
     try {
-      if (letterData._id) {
-        await lettersApi.update(letterData._id, { ...letterData, status: 'draft' });
+      await saveLetter('draft');
+    } catch (error: any) {
+      alert(`Save failed: ${error?.response?.data?.message || error?.message || 'Check if the server is running.'}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const getTemplateConfig = () => {
+    const { id: _id, _id: _legacyId, candidateName: _candidateName, applicationNumber: _applicationNumber, photoPreview: _photoPreview, photoUrl: _photoUrl, ...config } = letterData;
+    return config;
+  };
+
+  const handleSaveAsTemplate = async () => {
+    const name = activeTemplateId
+      ? undefined
+      : window.prompt('Enter a name for this recruitment template:');
+    if (name === null) return;
+    if (!activeTemplateId && !name?.trim()) {
+      alert('A template name is required.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      if (activeTemplateId) {
+        await templatesApi.update(activeTemplateId, { config: getTemplateConfig() });
+        alert('Recruitment template updated.');
       } else {
-        const res = await lettersApi.create({ ...letterData, status: 'draft' });
-        setLetterData({ _id: res.data._id });
+        const res = await templatesApi.create(name!.trim(), getTemplateConfig());
+        setActiveTemplateId(res.data.id);
+        alert('Recruitment template saved.');
       }
-      setLastSaved(new Date().toLocaleTimeString());
-    } catch (err) {
-      alert('Save failed. Check if server is running.');
+    } catch (error: any) {
+      alert(`Template save failed: ${error?.response?.data?.message || error?.message || 'Please try again.'}`);
     } finally {
       setSaving(false);
     }
@@ -88,53 +123,14 @@ export function CreateLetterPage() {
   const handleGenerate = async () => {
     setSaving(true);
     try {
-      const qr = await QRCode.toDataURL(
-        `APP:${letterData.applicationNumber}|POS:${letterData.position}|DATE:${letterData.invitationDate}`,
-        { width: 120, margin: 1 }
-      );
-      const data = { ...letterData, qrCode: qr, status: 'generated' as const };
-      if (letterData._id) {
-        await lettersApi.update(letterData._id, data);
-      } else {
-        const res = await lettersApi.create(data);
-        setLetterData({ _id: res.data._id, qrCode: qr, status: 'generated' });
-      }
+      await saveLetter('generated');
+      setLetterData({ qrCode: undefined, status: 'generated' });
       setLastSaved(new Date().toLocaleTimeString());
+    } catch (error: any) {
+      alert(`Generate failed: ${error?.response?.data?.message || error?.message || 'Please try again.'}`);
     } finally {
       setSaving(false);
     }
-  };
-
-  const handleEmail = async () => {
-    if (!letterData.email) {
-      alert('Please enter candidate email address');
-      return;
-    }
-    setGenerating(true);
-    try {
-      const pdf = await generatePDF();
-      const pdfBase64 = pdf?.output('datauristring').split(',')[1];
-      await emailApi.send({
-        to: letterData.email,
-        subject: `Call Letter - ${letterData.position} - ${letterData.applicationNumber}`,
-        html: `<p>Dear ${letterData.candidateName || 'Applicant'},</p><p>Please find attached your call letter for ${letterData.position}.</p>`,
-        pdfBase64,
-      });
-      alert('Email sent successfully!');
-    } catch {
-      alert('Email sent (simulated if SMTP not configured)');
-    } finally {
-      setGenerating(false);
-    }
-  };
-
-  const handleDuplicate = async () => {
-    if (!letterData._id) {
-      alert('Save the letter first before duplicating');
-      return;
-    }
-    const res = await lettersApi.duplicate(letterData._id);
-    setLetterData(res.data);
   };
 
   return (
@@ -147,12 +143,10 @@ export function CreateLetterPage() {
             {isDirty && ' • Auto-save enabled'}
           </p>
         </div>
+        <div className="flex items-center gap-2"></div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" onClick={handleSave} disabled={saving}>
-            <Save className="h-4 w-4 mr-1" /> Save Draft
-          </Button>
-          <Button variant="outline" size="sm" onClick={handleDuplicate}>
-            <Copy className="h-4 w-4 mr-1" /> Duplicate
+          <Button variant="outline" size="sm" onClick={handleSaveAsTemplate} disabled={saving}>
+            <Save className="h-4 w-4 mr-1" /> Save as Template
           </Button>
           <Button variant="outline" size="sm" onClick={handleGenerate} disabled={saving}>
             <FileDown className="h-4 w-4 mr-1" /> Generate
@@ -163,21 +157,18 @@ export function CreateLetterPage() {
           <Button variant="outline" size="sm" onClick={handleDownloadPDF} disabled={generating}>
             <Download className="h-4 w-4 mr-1" /> PDF
           </Button>
-          <Button size="sm" onClick={handleEmail} disabled={generating}>
-            <Mail className="h-4 w-4 mr-1" /> Email
-          </Button>
         </div>
       </header>
 
-      <div className="flex flex-1 overflow-hidden">
-        <div className="w-[45%] border-r overflow-y-auto p-6 bg-muted/30">
+        <div className="flex flex-1 min-h-0 overflow-hidden">
+        <div className="w-[45%] min-w-[360px] border-r overflow-y-auto p-6 bg-muted/30">
           <LetterForm onSave={handleSave} />
         </div>
-        <div className="flex-1 overflow-y-auto p-6 bg-neutral-100 dark:bg-neutral-900" ref={previewRef}>
+        <div className="flex-1 min-w-0 overflow-auto p-6 bg-neutral-100 dark:bg-neutral-900">
           <div className="sticky top-0 z-10 mb-4 flex items-center justify-between">
             <h3 className="text-sm font-medium text-muted-foreground">Live Preview — A4 Format</h3>
           </div>
-          <CallLetterPreview data={letterData} />
+          <div className="preview-paper-frame"><CallLetterPreview data={letterData} /></div>
         </div>
       </div>
     </div>

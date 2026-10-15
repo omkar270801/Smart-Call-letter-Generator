@@ -8,7 +8,7 @@ import {
   Sun,
   LogOut,
   FileStack,
-  Layers,
+  Mail,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useAppStore } from '@/store/useAppStore';
@@ -17,26 +17,28 @@ import { cn } from '@/lib/utils';
 const navItems = [
   { path: '/', label: 'Create Letter', icon: FileText },
   { path: '/drafts', label: 'Saved Drafts', icon: FileStack },
-  { path: '/generated', label: 'Generated Letters', icon: Layers },
   { path: '/templates', label: 'Templates', icon: LayoutDashboard },
   { path: '/candidates', label: 'Candidate Database', icon: Users },
   { path: '/settings', label: 'Settings', icon: Settings },
+  { path: '/email-drafts', label: 'Tea Post Card Emails', icon: Mail },
 ];
 
 export function DashboardLayout({ children }: { children: React.ReactNode }) {
   const location = useLocation();
+  const isEmailDrafts = location.pathname === '/email-drafts';
   const { user, theme, toggleTheme, setUser } = useAppStore();
 
   const handleLogout = () => {
-    localStorage.removeItem('token');
+    sessionStorage.removeItem('token');
     setUser(null);
     window.location.href = '/login';
   };
 
   return (
-    <div className="flex h-screen overflow-hidden">
-      <aside className="w-64 bg-sidebar text-sidebar-foreground flex flex-col border-r border-sidebar-border shrink-0">
+    <div className={cn('flex', isEmailDrafts ? 'min-h-screen overflow-visible' : 'h-screen overflow-hidden')}>
+      <aside className={cn('w-64 bg-sidebar text-sidebar-foreground flex flex-col border-r border-sidebar-border shrink-0', isEmailDrafts && 'sticky top-0 h-screen')}>
         <div className="p-6 border-b border-sidebar-border">
+          <img src="/images/iim-logo.jpeg" alt="IIM Logo" className="h-15 w-15 object-contain mb-2" />
           <h1 className="text-lg font-bold leading-tight">Smart Call Letter</h1>
           <p className="text-xs text-sidebar-foreground/70 mt-1">Generator</p>
         </div>
@@ -71,7 +73,7 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
           </div>
         </div>
       </aside>
-      <main className="flex-1 overflow-hidden flex flex-col bg-background">{children}</main>
+      <main className={cn('flex-1 flex flex-col bg-background', isEmailDrafts ? 'min-w-0 overflow-visible' : 'overflow-hidden')}>{children}</main>
     </div>
   );
 }

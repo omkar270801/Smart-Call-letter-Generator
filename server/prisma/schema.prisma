@@ -17,6 +17,25 @@ model User {
   updatedAt DateTime @updatedAt
 
   letters CallLetter[]
+  templates RecruitmentTemplate[]
+}
+
+model RecruitmentTemplate {
+  id        String   @id @default(cuid())
+  name      String
+  description String?
+  type      String   @default("APPLICATION")
+  position  String?
+  documentPath String?
+  fieldMapping Json @default("{}")
+  templateData Json @default("{}")
+  config    Json
+  createdBy String
+  user      User     @relation(fields: [createdBy], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([createdBy])
 }
 
 model Candidate {
@@ -30,6 +49,7 @@ model Candidate {
   hasDistanceEducation Boolean  @default(false)
   hasCGPA              Boolean  @default(false)
   candidateType        String   @default("experienced")
+  emailSent            Boolean  @default(false)
   createdAt            DateTime @default(now())
   updatedAt            DateTime @updatedAt
 }
@@ -46,16 +66,16 @@ model CallLetter {
   reportingTime        String
   venue                String
   reportingLocation    String
-  officerName          String?  @default("")
-  officerDesignation   String?  @default("Senior Executive Officer (Admin & HR)")
-  attendanceDeadline   String?  @default("")
+  officerName          String   @default("")
+  officerDesignation   String   @default("Senior Executive Officer (Admin & HR)")
+  attendanceDeadline   String   @default("")
   email                String
   mobileNumber         String
   photoUrl             String?
-  selectionProcess     String[]
-  requiredDocuments    String[]
+  selectionProcess     String[] @default([])
+  requiredDocuments    String[] @default([])
   customDocuments      String[] @default([])
-  clauseToggles        Json
+  clauseToggles        Json     @default("{}")
   paragraphOverrides   Json     @default("{}")
   isGovernmentEmployee Boolean  @default(false)
   hasDistanceEducation Boolean  @default(false)
@@ -64,6 +84,11 @@ model CallLetter {
   status               String   @default("draft")
   qrCode               String?
   digitalSignature     String?
+  templateSnapshot     Json?
+  generatedDocxPath    String?
+  generatedPdfPath     String?
+  templateId           String?
+  candidateId          String?
 
   createdBy String
   user      User     @relation(fields: [createdBy], references: [id], onDelete: Cascade)
@@ -71,4 +96,6 @@ model CallLetter {
   updatedAt DateTime @updatedAt
 
   @@index([createdBy])
+  @@index([templateId])
+  @@index([candidateId])
 }

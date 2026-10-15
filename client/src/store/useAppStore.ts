@@ -9,6 +9,7 @@ interface AppState {
   letterData: CallLetterData;
   isDirty: boolean;
   lastSaved: string | null;
+  activeTemplateId: string | null;
   setUser: (user: User | null) => void;
   setTheme: (theme: 'light' | 'dark') => void;
   toggleTheme: () => void;
@@ -17,6 +18,7 @@ interface AppState {
   loadLetterData: (data: CallLetterData) => void;
   setDirty: (dirty: boolean) => void;
   setLastSaved: (time: string) => void;
+  setActiveTemplateId: (id: string | null) => void;
 }
 
 export const useAppStore = create<AppState>()(
@@ -27,6 +29,7 @@ export const useAppStore = create<AppState>()(
       letterData: { ...DEFAULT_LETTER_DATA } as CallLetterData,
       isDirty: false,
       lastSaved: null,
+      activeTemplateId: null,
       setUser: (user) => set({ user }),
       setTheme: (theme) => set({ theme }),
       toggleTheme: () =>
@@ -42,9 +45,16 @@ export const useAppStore = create<AppState>()(
         })),
       resetLetterData: () =>
         set({ letterData: { ...DEFAULT_LETTER_DATA } as CallLetterData, isDirty: false }),
-      loadLetterData: (data) => set({ letterData: { ...DEFAULT_LETTER_DATA, ...data } as CallLetterData, isDirty: false }),
+      loadLetterData: (data) => {
+        const { id, ...letter } = data;
+        set({
+          letterData: { ...DEFAULT_LETTER_DATA, ...letter, _id: data._id || id } as CallLetterData,
+          isDirty: false,
+        });
+      },
       setDirty: (dirty) => set({ isDirty: dirty }),
       setLastSaved: (time) => set({ lastSaved: time, isDirty: false }),
+      setActiveTemplateId: (id) => set({ activeTemplateId: id }),
     }),
     {
       name: 'call-letter-store',

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Plus, Edit2, Upload, X } from 'lucide-react';
+import { Plus, Edit2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -56,16 +56,6 @@ export function LetterForm({ onSave }: LetterFormProps) {
       setLetterData(updates);
     }
   }, [letterData.isGovernmentEmployee, letterData.hasDistanceEducation, letterData.hasCGPA]);
-
-  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      setLetterData({ photoPreview: reader.result as string });
-    };
-    reader.readAsDataURL(file);
-  };
 
   const toggleSelection = (option: string) => {
     const current = letterData.selectionProcess;
@@ -139,87 +129,6 @@ export function LetterForm({ onSave }: LetterFormProps) {
             </CardContent>
           </Card>
 
-          <Card>
-            <CardHeader className="pb-3">
-              <CardTitle className="text-base">Candidate Profile</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="flex items-center gap-4">
-                <Label>Candidate Type</Label>
-                <div className="flex gap-2">
-                  <Button
-                    type="button"
-                    variant={letterData.candidateType === 'fresher' ? 'default' : 'outline'}
-                    size="sm"
-                    onClick={() => updateField('candidateType', 'fresher')}
-                  >
-                    Fresher
-                  </Button>
-                  <Button
-                    type="button"
-                    variant={letterData.candidateType === 'experienced' ? 'default' : 'outline'}
-                    size="sm"
-                    onClick={() => updateField('candidateType', 'experienced')}
-                  >
-                    Experienced
-                  </Button>
-                </div>
-              </div>
-              <div className="grid gap-3 sm:grid-cols-3">
-                <div className="flex items-center justify-between rounded-lg border p-3">
-                  <Label>Government Employee</Label>
-                  <Switch
-                    checked={letterData.isGovernmentEmployee}
-                    onCheckedChange={(v) => updateField('isGovernmentEmployee', v)}
-                  />
-                </div>
-                <div className="flex items-center justify-between rounded-lg border p-3">
-                  <Label>Distance Education</Label>
-                  <Switch
-                    checked={letterData.hasDistanceEducation}
-                    onCheckedChange={(v) => updateField('hasDistanceEducation', v)}
-                  />
-                </div>
-                <div className="flex items-center justify-between rounded-lg border p-3">
-                  <Label>CGPA Grading</Label>
-                  <Switch
-                    checked={letterData.hasCGPA}
-                    onCheckedChange={(v) => updateField('hasCGPA', v)}
-                  />
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="pb-3">
-              <CardTitle className="text-base">Photo Upload</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="flex items-center gap-4">
-                <label className="cursor-pointer">
-                  <input type="file" accept="image/*" className="hidden" onChange={handlePhotoUpload} />
-                  <Button type="button" variant="outline" asChild>
-                    <span>
-                      <Upload className="h-4 w-4 mr-2" />
-                      Upload Passport Photo
-                    </span>
-                  </Button>
-                </label>
-                {letterData.photoPreview && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setLetterData({ photoPreview: undefined, photoUrl: undefined })}
-                  >
-                    <X className="h-4 w-4" /> Remove
-                  </Button>
-                )}
-              </div>
-              <p className="text-xs text-muted-foreground mt-2">35mm x 45mm passport-size photograph</p>
-            </CardContent>
-          </Card>
         </TabsContent>
 
         <TabsContent value="process" className="space-y-4 mt-4">

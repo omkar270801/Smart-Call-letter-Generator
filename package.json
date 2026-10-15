@@ -3,9 +3,9 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "dev": "concurrently \"npm run dev:server\" \"npm run dev:client\"",
-    "dev:client": "cd client && npm run dev",
-    "dev:server": "cd server && npm run dev",
+    "dev": "concurrently \"cd server && .\\node_modules\\.bin\\ts-node-dev.cmd --respawn --transpile-only src/index.ts\" \"cd client && .\\node_modules\\.bin\\vite.cmd\"",
+    "dev:client": "cd client && .\\node_modules\\.bin\\vite.cmd",
+    "dev:server": "cd server && .\\node_modules\\.bin\\ts-node-dev.cmd --respawn --transpile-only src/index.ts",
     "build": "npm --prefix client run build && npm --prefix server run build",
     "start": "cd server && npm start",
     "start:prod": "npm --prefix server start"

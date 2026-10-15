@@ -1,5 +1,7 @@
 node_modules/
 **/node_modules/
+data/
+.env
 
 # Build outputs
 dist/

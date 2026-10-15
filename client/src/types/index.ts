@@ -17,6 +17,7 @@ export interface ParagraphTemplate {
 }
 
 export interface CallLetterData {
+  id?: string;
   _id?: string;
   applicationNumber: string;
   candidateName: string;
@@ -47,6 +48,11 @@ export interface CallLetterData {
   status: LetterStatus;
   qrCode?: string;
   digitalSignature?: string;
+  templateId?: string | null;
+  candidateId?: string | null;
+  generatedDocxPath?: string | null;
+  generatedPdfPath?: string | null;
+  templateSnapshot?: Record<string, unknown> | null;
 }
 
 export interface User {
@@ -54,6 +60,20 @@ export interface User {
   email: string;
   name: string;
   role: string;
+}
+
+export interface RecruitmentTemplate {
+  id: string;
+  name: string;
+  config: Partial<CallLetterData>;
+  type?: 'APPLICATION' | 'WORD';
+  description?: string | null;
+  position?: string | null;
+  documentPath?: string | null;
+  fieldMapping?: Record<string, string>;
+  templateData?: Partial<CallLetterData>;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface Candidate {
@@ -67,4 +87,5 @@ export interface Candidate {
   hasDistanceEducation: boolean;
   hasCGPA: boolean;
   candidateType: CandidateType;
+  emailSent?: boolean;
 }
