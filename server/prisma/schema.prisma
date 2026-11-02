@@ -1,5 +1,6 @@
 generator client {
   provider = "prisma-client-js"
+  engineType = "binary"
 }
 
 datasource db {
@@ -50,6 +51,8 @@ model Candidate {
   hasCGPA              Boolean  @default(false)
   candidateType        String   @default("experienced")
   emailSent            Boolean  @default(false)
+  callLetterGenerated  Boolean  @default(false)
+  callLetterTemplateId String?
   createdAt            DateTime @default(now())
   updatedAt            DateTime @updatedAt
 }

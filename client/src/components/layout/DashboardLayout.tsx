@@ -20,7 +20,7 @@ const navItems = [
   { path: '/templates', label: 'Templates', icon: LayoutDashboard },
   { path: '/candidates', label: 'Candidate Database', icon: Users },
   { path: '/settings', label: 'Settings', icon: Settings },
-  { path: '/email-drafts', label: 'Tea Post Card Emails', icon: Mail },
+  { path: '/email-drafts', label: 'Faculty Mailer', icon: Mail },
 ];
 
 export function DashboardLayout({ children }: { children: React.ReactNode }) {

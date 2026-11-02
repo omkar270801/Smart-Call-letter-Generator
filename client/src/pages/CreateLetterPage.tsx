@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  Download,
   Printer,
   Save,
-  FileDown,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { LetterForm } from '@/components/form/LetterForm';
@@ -14,18 +12,17 @@ import { lettersApi, templatesApi } from '@/lib/api';
 export function CreateLetterPage() {
   const { letterData, setLetterData, setLastSaved, isDirty, lastSaved, activeTemplateId, setActiveTemplateId } = useAppStore();
   const [saving, setSaving] = useState(false);
-  const [generating, setGenerating] = useState(false);
 
   const getLetterId = (letter: typeof letterData) => letter._id || letter.id;
 
-  const saveLetter = useCallback(async (status: 'draft' | 'generated' = 'draft') => {
+  const saveLetter = useCallback(async () => {
     const letterId = getLetterId(letterData);
     const { id: _id, _id: _legacyId, photoPreview: _photoPreview, ...data } = letterData;
-    const payload = { ...data, status };
+    const payload = { ...data, status: 'draft' as const };
 
     if (letterId) {
       await lettersApi.update(letterId, payload);
-      setLetterData({ _id: letterId, status });
+      setLetterData({ _id: letterId, status: 'draft' });
       setLastSaved(new Date().toLocaleTimeString());
       return letterId;
     }
@@ -33,54 +30,36 @@ export function CreateLetterPage() {
     const res = await lettersApi.create(payload);
     const savedId = res.data.id || res.data._id;
     if (!savedId) throw new Error('The server did not return a letter ID.');
-    setLetterData({ _id: savedId, status });
+    setLetterData({ _id: savedId, status: 'draft' });
     setLastSaved(new Date().toLocaleTimeString());
     return savedId;
   }, [letterData, setLetterData, setLastSaved]);
 
   const autoSave = useCallback(async () => {
-    if (!isDirty || !letterData.applicationNumber || saving || generating) return;
+    if (!isDirty || !letterData.applicationNumber || saving) return;
     try {
-      await saveLetter('draft');
+      await saveLetter();
     } catch {
       /* Auto-save will try again after the next edit or interval. */
     }
-  }, [isDirty, letterData.applicationNumber, saving, generating, saveLetter]);
+  }, [isDirty, letterData.applicationNumber, saving, saveLetter]);
 
   useEffect(() => {
     const interval = setInterval(autoSave, 30000);
     return () => clearInterval(interval);
   }, [autoSave]);
 
-  const handleDownloadPDF = async () => {
-    setGenerating(true);
-    try {
-      const letterId = await saveLetter(letterData.status === 'generated' ? 'generated' : 'draft');
-      const response = await lettersApi.downloadPdf(letterId);
-      const url = URL.createObjectURL(response.data);
-      const downloadLink = document.createElement('a');
-      downloadLink.href = url;
-      downloadLink.download = `CallLetter-${letterData.applicationNumber || 'draft'}.pdf`;
-      document.body.appendChild(downloadLink);
-      downloadLink.click();
-      downloadLink.remove();
-      URL.revokeObjectURL(url);
-    } catch (error: any) {
-      const detail = error?.response?.data?.message || error?.message || 'Please try again.';
-      alert(`PDF download failed: ${detail}`);
-    } finally {
-      setGenerating(false);
+  const handlePrint = async () => {
+    if (isDirty && letterData.applicationNumber) {
+      try { await saveLetter(); } catch { /* Printing should still work if auto-save fails. */ }
     }
-  };
-
-  const handlePrint = () => {
     window.print();
   };
 
   const handleSave = async () => {
     setSaving(true);
     try {
-      await saveLetter('draft');
+      await saveLetter();
     } catch (error: any) {
       alert(`Save failed: ${error?.response?.data?.message || error?.message || 'Check if the server is running.'}`);
     } finally {
@@ -120,19 +99,6 @@ export function CreateLetterPage() {
     }
   };
 
-  const handleGenerate = async () => {
-    setSaving(true);
-    try {
-      await saveLetter('generated');
-      setLetterData({ qrCode: undefined, status: 'generated' });
-      setLastSaved(new Date().toLocaleTimeString());
-    } catch (error: any) {
-      alert(`Generate failed: ${error?.response?.data?.message || error?.message || 'Please try again.'}`);
-    } finally {
-      setSaving(false);
-    }
-  };
-
   return (
     <div className="flex flex-col h-full">
       <header className="border-b bg-card px-6 py-4 flex items-center justify-between shrink-0">
@@ -148,14 +114,8 @@ export function CreateLetterPage() {
           <Button variant="outline" size="sm" onClick={handleSaveAsTemplate} disabled={saving}>
             <Save className="h-4 w-4 mr-1" /> Save as Template
           </Button>
-          <Button variant="outline" size="sm" onClick={handleGenerate} disabled={saving}>
-            <FileDown className="h-4 w-4 mr-1" /> Generate
-          </Button>
           <Button variant="outline" size="sm" onClick={handlePrint}>
-            <Printer className="h-4 w-4 mr-1" /> Print
-          </Button>
-          <Button variant="outline" size="sm" onClick={handleDownloadPDF} disabled={generating}>
-            <Download className="h-4 w-4 mr-1" /> PDF
+            <Printer className="h-4 w-4 mr-1" /> Print / Save PDF
           </Button>
         </div>
       </header>

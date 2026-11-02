@@ -30,8 +30,10 @@ export default api;
 export interface SendEmailRequest {
   to: string;
   subject: string;
-  html: string;
+  html?: string;
+  text?: string;
   letterId?: string;
+  applicationNumber?: string;
   syllabus?: File[];
 }
 
@@ -57,6 +59,9 @@ export const lettersApi = {
   delete: (id: string) => api.delete(`/letters/${id}`),
   deleteAllByStatus: (status: 'draft' | 'generated') => api.delete('/letters', { params: { status } }),
   downloadPdf: (id: string) => api.get(`/letters/${id}/pdf`, { responseType: 'blob' }),
+  downloadCandidatePdf: (applicationNumber: string) => api.get(`/letters/candidate/${encodeURIComponent(applicationNumber)}/pdf`, { responseType: 'blob' }),
+  downloadAllCandidatePdfs: (applicationNumbers: string[]) =>
+    api.post('/letters/candidate-pdfs/download-all', { applicationNumbers }, { responseType: 'blob' }),
   downloadDocx: (id: string) => api.get(`/letters/${id}/docx`, { responseType: 'blob' }),
   uploadPhoto: (file: File) => {
     const formData = new FormData();
@@ -65,17 +70,18 @@ export const lettersApi = {
   },
   generateByApplications: (applicationNumbers: string[], templateId: string) =>
     api.post('/letters/generate-by-applications', { applicationNumbers, templateId }),
-  fixAllDrafts: () => api.post('/letters/fix-all-drafts'),
 };
 
 export const candidatesApi = {
   getAll: (params?: Record<string, string>) => api.get('/candidates', { params }),
   create: (data: unknown) => api.post('/candidates', data),
   update: (id: string, data: unknown) => api.put(`/candidates/${id}`, data),
+  delete: (id: string) => api.delete(`/candidates/${id}`),
   deleteAll: () => api.delete('/candidates'),
-  bulkUpload: (file: File) => {
+  bulkUpload: (file: File, positionOverride?: string) => {
     const formData = new FormData();
     formData.append('file', file);
+    if (positionOverride?.trim()) formData.append('positionOverride', positionOverride.trim());
     return api.post('/candidates/bulk-upload', formData);
   },
   bulkGenerate: (file: File, template: unknown) => {
@@ -87,21 +93,27 @@ export const candidatesApi = {
 };
 
 export const emailApi = {
+  getSender: () => api.get<{ sender: string | null }>('/email/sender'),
   send: (data: SendEmailRequest) => {
     const formData = new FormData();
     formData.append('to', data.to);
     formData.append('subject', data.subject);
-    formData.append('html', data.html);
+    if (data.html !== undefined) formData.append('html', data.html);
+    if (data.text !== undefined) formData.append('text', data.text);
     if (data.letterId) formData.append('letterId', data.letterId);
+    if (data.applicationNumber) formData.append('applicationNumber', data.applicationNumber);
     if (data.syllabus && data.syllabus.length > 0) {
       data.syllabus.forEach((file) => formData.append('syllabus', file));
     }
     return api.post('/email/send', formData);
   },
-  sendAll: (data: { subject: string; html: string; syllabus?: File[] }) => {
+  sendAll: (data: { subject: string; html?: string; text?: string; applicationNumbers: string[]; syllabus?: File[]; resendAll?: boolean }) => {
     const formData = new FormData();
     formData.append('subject', data.subject);
-    formData.append('html', data.html);
+    if (data.html !== undefined) formData.append('html', data.html);
+    if (data.text !== undefined) formData.append('text', data.text);
+    formData.append('applicationNumbers', JSON.stringify(data.applicationNumbers));
+    if (data.resendAll) formData.append('resendAll', 'true');
     if (data.syllabus && data.syllabus.length > 0) {
       data.syllabus.forEach((file) => formData.append('syllabus', file));
     }

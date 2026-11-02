@@ -23,7 +23,7 @@ export function getFieldKeyForHeader(header: string): string | null {
   const normalized = normalizeHeader(header);
   if (!normalized) return null;
   for (const [key, aliases] of Object.entries(HEADER_ALIASES)) {
-    if (aliases.some((alias) => normalized === alias || normalized.includes(alias) || alias.includes(normalized))) {
+    if (aliases.some((alias) => normalized === alias || normalized.includes(alias))) {
       return key;
     }
   }

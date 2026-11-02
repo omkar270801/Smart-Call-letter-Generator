@@ -1,15 +1,28 @@
-import { useEffect, useState, useRef, useMemo } from 'react';
-import { Upload, Search, Mail, Edit, Eye, FileDown, ChevronDown, FileSpreadsheet, Sparkles, Loader2, Trash2, Paperclip } from 'lucide-react';
+import { useCallback, useEffect, useState, useRef, useMemo } from 'react';
+import { Upload, Search, Mail, Edit, Eye, FileDown, Download, ChevronDown, FileSpreadsheet, Sparkles, Loader2, Trash2, Paperclip, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { candidatesApi, lettersApi, emailApi, templatesApi } from '@/lib/api';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogClose } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { getFieldKeyForHeader, getSheetHeaders, getSheetRows, getWorkbookSheetNames, mapRows, remapAndSerialize, extractApplicationNumbers } from '@/lib/excel';
-import type { Candidate, CallLetterData, LetterStatus } from '@/types';
+import type { Candidate, LetterStatus } from '@/types';
 import { Label } from '@/components/ui/label';
 import { useAppStore } from '@/store/useAppStore';
 
-function EmailPreview({ subject, html }: { subject: string; html: string }) {
+const candidateEmailDraft = `Dear Candidate,
+
+This is to inform you that you have been shortlisted for appearing for selection process for the position of Associate Manager (Electrical) at IIM Mumbai. You are requested to appear in person for the Personal interaction scheduled at 09.00 am onwards on 13th November 2026.
+
+Attached herewith is your call letter containing all the pertinent details for the upcoming assessments. You are to download the attached call letter and bring a hard copy duly signed and with the latest passport size photo pasted thereon.
+
+kindly also find attached the checklist to be submitted along with relevant documents during Selection Process.
+
+Best of luck.
+
+Warm regards,
+Admin`;
+
+function EmailPreview({ subject, text }: { subject: string; text: string }) {
   return (
     <div className="rounded-md border border-gray-200 bg-gray-50 p-3 space-y-2">
       <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">Email Preview</p>
@@ -18,8 +31,8 @@ function EmailPreview({ subject, html }: { subject: string; html: string }) {
         <p className="font-medium text-gray-900 break-words">{subject || '(No subject)'}</p>
         <div className="mt-3 border-t border-gray-100 pt-3">
           <p className="text-xs text-gray-500 mb-1">Message</p>
-          {html ? (
-            <div className="text-sm text-gray-800 break-words [&_a]:text-blue-700 [&_a]:underline" dangerouslySetInnerHTML={{ __html: html }} />
+          {text ? (
+            <div className="whitespace-pre-wrap break-words text-sm text-gray-800">{text}</div>
           ) : (
             <p className="text-sm text-gray-500">(No message)</p>
           )}
@@ -58,77 +71,75 @@ function AttachmentList({ files, onRemove }: { files: File[]; onRemove: (index: 
 export function CandidatesPage() {
   const { activeTemplateId } = useAppStore();
   const [candidates, setCandidates] = useState<Candidate[]>([]);
-  const [letters, setLetters] = useState<CallLetterData[]>([]);
   const [search, setSearch] = useState('');
   const [positionFilter, setPositionFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [uploading, setUploading] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [downloadingAll, setDownloadingAll] = useState(false);
   const [savedTemplates, setSavedTemplates] = useState<any[]>([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState('');
   const [removingCandidates, setRemovingCandidates] = useState(false);
   const [emailOpen, setEmailOpen] = useState(false);
   const [bulkEmailOpen, setBulkEmailOpen] = useState(false);
+  const [resendingAll, setResendingAll] = useState(false);
   const [sending, setSending] = useState(false);
   const [syllabusFiles, setSyllabusFiles] = useState<File[]>([]);
-  const [emailForm, setEmailForm] = useState({ to: '', subject: '', html: '' });
-  const [bulkEmailForm, setBulkEmailForm] = useState({ subject: '', html: '' });
+  const [senderEmail, setSenderEmail] = useState('Loading sender address...');
+  const [emailForm, setEmailForm] = useState({ to: '', subject: '', text: '' });
+  const [bulkEmailForm, setBulkEmailForm] = useState({ subject: '', text: '' });
   const [selectedCandidate, setSelectedCandidate] = useState<Candidate | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const bulkGenRef = useRef<HTMLInputElement>(null);
+  const bulkSyllabusInputRef = useRef<HTMLInputElement>(null);
   const syllabusInputRef = useRef<HTMLInputElement>(null);
 
-  const loadCandidates = () => {
+  const loadCandidates = useCallback(() => {
     const params: Record<string, string> = {};
     if (search) params.search = search;
-    if (positionFilter) params.position = positionFilter;
     candidatesApi
       .getAll(params)
       .then((res) => setCandidates(res.data))
       .catch(() => setCandidates([]));
-  };
-
-  const loadLetters = () => {
-    lettersApi
-      .getAll()
-      .then((res) => setLetters(res.data))
-      .catch(() => setLetters([]));
-  };
+  }, [search]);
 
   useEffect(() => {
     loadCandidates();
-    loadLetters();
-    templatesApi.getAll().then((res) => setSavedTemplates(res.data)).catch(() => setSavedTemplates([]));
-  }, [search, positionFilter]);
+  }, [loadCandidates]);
 
-  const letterByApp = useMemo(() => {
-    const map = new Map<string, CallLetterData>();
-    letters.forEach((l) => {
-      if (l.applicationNumber) map.set(l.applicationNumber, l);
-    });
-    return map;
-  }, [letters]);
+  useEffect(() => {
+    templatesApi.getAll().then((res) => setSavedTemplates(res.data)).catch(() => setSavedTemplates([]));
+  }, []);
+
+  useEffect(() => {
+    emailApi.getSender()
+      .then((res) => setSenderEmail(res.data.sender || 'Not configured'))
+      .catch(() => setSenderEmail('Unable to load sender address'));
+  }, []);
 
   const getCandidateStatus = (c: Candidate): LetterStatus | 'none' => {
-    const l = letterByApp.get(c.applicationNumber);
-    if (c.emailSent || l?.status === 'sent') return 'sent';
-    return l?.status ?? 'none';
+    if (c.emailSent) return 'sent';
+    return c.callLetterGenerated ? 'generated' : 'none';
   };
 
   const filteredCandidates = useMemo(() => {
-    if (!statusFilter) return candidates;
-    return candidates.filter((c) => getCandidateStatus(c) === statusFilter);
-  }, [candidates, statusFilter, letterByApp]);
+    return candidates.filter((candidate) =>
+      (!positionFilter || candidate.position?.trim() === positionFilter) &&
+      (!statusFilter || getCandidateStatus(candidate) === statusFilter)
+    );
+  }, [candidates, positionFilter, statusFilter]);
 
   const generatedCount = useMemo(
     () => candidates.filter((c) => {
       const s = getCandidateStatus(c);
       return s === 'generated' || s === 'sent';
     }).length,
-    [candidates, letterByApp]
+    [candidates]
   );
 
-  const positions = [...new Set(candidates.map((c) => c.position).filter(Boolean))];
+  const positions = [...new Set(candidates
+    .map((candidate) => candidate.position?.trim())
+    .filter((position): position is string => typeof position === 'string' && position.length > 0 && position.toLowerCase() !== 'position'))];
   const wordTemplates = savedTemplates.filter((item) => item.type === 'WORD');
   const hasSelectedWordTemplate = wordTemplates.some((item) => item.id === selectedTemplateId);
 
@@ -162,6 +173,7 @@ export function CandidatesPage() {
   const [showMapping, setShowMapping] = useState(false);
   const [mappingHeaders, setMappingHeaders] = useState<string[]>([]);
   const [headerMap, setHeaderMap] = useState<Record<string, string | null>>({});
+  const [uploadPosition, setUploadPosition] = useState('');
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   const [workbookSheets, setWorkbookSheets] = useState<string[]>([]);
   const [selectedSheetName, setSelectedSheetName] = useState('');
@@ -185,7 +197,7 @@ export function CandidatesPage() {
   };
   const handleRemoveExcelData = async () => {
     const confirmation = window.prompt(
-      'This will permanently remove all candidate records imported from Excel (and any manually added candidates). Generated call letters will remain. Type REMOVE to continue.'
+      'This will permanently remove all candidate records imported from Excel (and any manually added candidates), including their generated call-letter status. Type REMOVE to continue.'
     );
     if (confirmation !== 'REMOVE') return;
 
@@ -225,7 +237,7 @@ export function CandidatesPage() {
       }
       const blob = await remapAndSerialize(pendingFile, headerMap, selectedSheetName);
       const mappedFile = new File([blob], `mapped-${pendingFile.name}`, { type: blob.type });
-      const res = await candidatesApi.bulkUpload(mappedFile);
+      const res = await candidatesApi.bulkUpload(mappedFile, uploadPosition);
       const uploadedNumbers = Array.from(new Set<string>(
         (res.data.candidates || [])
           .map((candidate: Candidate) => String(candidate.applicationNumber || '').trim())
@@ -250,6 +262,7 @@ export function CandidatesPage() {
       setPendingRows([]);
       setWorkbookSheets([]);
       setSelectedSheetName('');
+      setUploadPosition('');
       if (fileRef.current) fileRef.current.value = '';
     }
   };
@@ -278,7 +291,6 @@ export function CandidatesPage() {
     try {
       const res = await lettersApi.generateByApplications(appNos, templateId);
       loadCandidates();
-      loadLetters();
       alert(res.data.message || `Generated ${appNos.length} letters`);
     } catch (err: any) {
       const genericMsg = err?.response?.data?.message || err?.message || 'Generation failed.';
@@ -341,13 +353,12 @@ export function CandidatesPage() {
     if (bulkGenRef.current) bulkGenRef.current.value = '';
   };
 
-  const [previewLetter, setPreviewLetter] = useState<CallLetterData | null>(null);
   const [editCandidate, setEditCandidate] = useState<Candidate | null>(null);
   const [editForm, setEditForm] = useState<Partial<Candidate>>({});
+  const [deletingCandidateId, setDeletingCandidateId] = useState<string | null>(null);
 
   const handlePreview = (c: Candidate) => {
-    const letter = letterByApp.get(c.applicationNumber);
-    if (!letter) {
+    if (!c.callLetterGenerated) {
       if (confirm('No call letter generated yet. Generate one now?')) {
         setShowBulkGenDialog(true);
         setBulkGenScope('filtered');
@@ -355,16 +366,11 @@ export function CandidatesPage() {
       }
       return;
     }
-    setPreviewLetter(letter);
+    void handleDownloadPDF(c, true);
   };
 
-  const getLetterId = (l: CallLetterData): string => {
-    return (l as any).id || l._id || '';
-  };
-
-  const handleDownloadPDF = async (c: Candidate) => {
-    const letter = letterByApp.get(c.applicationNumber);
-    if (!letter) {
+  const handleDownloadPDF = async (c: Candidate, openPreview = false) => {
+    if (!c.callLetterGenerated) {
       if (confirm('No call letter generated yet. Generate one now?')) {
         setShowBulkGenDialog(true);
         setBulkGenScope('filtered');
@@ -372,29 +378,60 @@ export function CandidatesPage() {
       }
       return;
     }
-    const letterId = getLetterId(letter);
-    if (!letterId) {
-      alert('Letter ID not found.');
-      return;
-    }
+    const previewWindow = openPreview ? window.open('about:blank', '_blank') : null;
     try {
-      const res = await lettersApi.downloadPdf(letterId);
+      const res = await lettersApi.downloadCandidatePdf(c.applicationNumber);
       const blob = res.data;
       const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `CallLetter_${c.applicationNumber}.pdf`;
-      a.click();
-      URL.revokeObjectURL(url);
+      if (previewWindow) {
+        previewWindow.opener = null;
+        previewWindow.location.href = url;
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      } else {
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `CallLetter_${c.applicationNumber}.pdf`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
     } catch (err: any) {
+      previewWindow?.close();
       const message = err?.response?.data?.message || err?.response?.data?.error || err?.message || 'Unknown error';
       alert(`PDF download failed:\n${message}`);
     }
   };
 
+  const handleDownloadAllCandidatePdfs = async () => {
+    if (downloadableCandidates.length === 0 || downloadingAll) return;
+    setDownloadingAll(true);
+    try {
+      const response = await lettersApi.downloadAllCandidatePdfs(
+        downloadableCandidates.map((candidate) => candidate.applicationNumber)
+      );
+      const url = URL.createObjectURL(response.data);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'Candidate_Call_Letters.zip';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error: any) {
+      let message = error?.response?.data?.message || error?.response?.data?.error || error?.message || 'Unknown error';
+      if (error?.response?.data instanceof Blob) {
+        try {
+          const responseError = JSON.parse(await error.response.data.text());
+          message = responseError.message || responseError.error || message;
+        } catch {
+          // Keep the available generic error if the response is not JSON.
+        }
+      }
+      alert(`Download all call letters failed:\n${message}`);
+    } finally {
+      setDownloadingAll(false);
+    }
+  };
+
   const openEmailDialog = (c: Candidate) => {
-    const letter = letterByApp.get(c.applicationNumber);
-    if (!letter) {
+    if (!c.callLetterGenerated) {
       if (confirm('No call letter generated yet. Generate one now?')) {
         setShowBulkGenDialog(true);
         setBulkGenScope('filtered');
@@ -409,8 +446,8 @@ export function CandidatesPage() {
     setSelectedCandidate(c);
     setEmailForm({
       to: c.email,
-      subject: `Call Letter - ${c.applicationNumber} - ${c.position}`,
-      html: `<p>Dear ${c.name},</p><p>Please find attached your call letter for the position of ${c.position}.</p><p>Application Number: ${c.applicationNumber}</p><p>Regards,<br/>HR Team</p>`,
+      subject: 'Call Letter for the Associate Manager (Electrical) at IIM Mumbai',
+      text: candidateEmailDraft,
     });
     setSyllabusFiles([]);
     setEmailOpen(true);
@@ -418,21 +455,17 @@ export function CandidatesPage() {
 
   const handleSendEmail = async () => {
     if (!selectedCandidate) return;
-    const letter = letterByApp.get(selectedCandidate.applicationNumber);
-    if (!letter) return;
-    const letterId = getLetterId(letter);
     setSending(true);
     try {
-      await emailApi.send({
+      const response = await emailApi.send({
         to: emailForm.to,
         subject: emailForm.subject,
-        html: emailForm.html,
-        letterId,
+        text: emailForm.text,
+        applicationNumber: selectedCandidate.applicationNumber,
         syllabus: syllabusFiles.length > 0 ? syllabusFiles : undefined,
       });
-      alert('Email sent successfully!');
+      alert(response.data.message || 'Email accepted by the mail server.');
       setEmailOpen(false);
-      loadLetters();
       loadCandidates();
     } catch (err: any) {
       const msg = err?.response?.data?.message || err?.message || 'Failed to send email.';
@@ -443,39 +476,54 @@ export function CandidatesPage() {
   };
 
   const bulkCandidates = useMemo(
-    () => candidates.filter((c) => Boolean(c.email) && getCandidateStatus(c) === 'generated'),
-    [candidates, letterByApp]
+    () => candidates.filter((c) => Boolean(c.email) && c.callLetterGenerated && !c.emailSent),
+    [candidates]
+  );
+  const downloadableCandidates = useMemo(
+    () => candidates.filter((candidate) =>
+      candidate.callLetterGenerated &&
+      (!positionFilter || candidate.position?.trim() === positionFilter)
+    ),
+    [candidates, positionFilter]
+  );
+  const allEmailCandidates = useMemo(
+    () => candidates.filter((c) => Boolean(c.email) && c.callLetterGenerated),
+    [candidates]
   );
 
-  const openBulkEmailDialog = () => {
-    if (bulkCandidates.length === 0) {
+  const openBulkEmailDialog = (resend = false) => {
+    const targetCandidates = resend ? allEmailCandidates : bulkCandidates;
+    if (targetCandidates.length === 0) {
       alert('No generated candidates with email addresses are available to send.');
       return;
     }
 
+    setResendingAll(resend);
     setBulkEmailForm({
-      subject: `Call Letter - ${bulkCandidates.length} Candidates`,
-      html: '<p>Dear Candidate,</p><p>Please find attached your call letter.</p><p>Regards,<br/>HR Team</p>',
+      subject: 'Call Letter for the Associate Manager (Electrical) at IIM Mumbai',
+      text: candidateEmailDraft,
     });
     setSyllabusFiles([]);
     setBulkEmailOpen(true);
   };
 
   const handleSendBulkEmail = async () => {
-    if (bulkCandidates.length === 0) return;
+    const targetCandidates = resendingAll ? allEmailCandidates : bulkCandidates;
+    if (targetCandidates.length === 0) return;
     setSending(true);
     try {
       const response = await emailApi.sendAll({
         subject: bulkEmailForm.subject,
-        html: bulkEmailForm.html,
+        text: bulkEmailForm.text,
+        applicationNumbers: targetCandidates.map((candidate) => candidate.applicationNumber),
         syllabus: syllabusFiles.length > 0 ? syllabusFiles : undefined,
+        resendAll: resendingAll,
       });
       const attachmentMessage = response.data.attachments?.length
         ? `\nAttachments sent to every recipient:\n${response.data.attachments.join('\n')}`
         : '';
-      alert(`${response.data.message || `Email sent to ${bulkCandidates.length} candidates.`}${attachmentMessage}`);
+      alert(`${response.data.message || `Email sent to ${targetCandidates.length} candidates.`}${attachmentMessage}`);
       setBulkEmailOpen(false);
-      loadLetters();
       loadCandidates();
     } catch (err: any) {
       const msg = err?.response?.data?.message || err?.message || 'Failed to send email to all candidates.';
@@ -511,6 +559,22 @@ export function CandidatesPage() {
       loadCandidates();
     } catch {
       alert('Update failed.');
+    }
+  };
+
+  const handleDeleteCandidate = async (candidate: Candidate) => {
+    const id = getCandidateId(candidate);
+    if (!id || deletingCandidateId) return;
+    if (!window.confirm(`Delete ${candidate.name} (${candidate.applicationNumber})? This cannot be undone.`)) return;
+
+    setDeletingCandidateId(id);
+    try {
+      await candidatesApi.delete(id);
+      setCandidates((current) => current.filter((item) => getCandidateId(item) !== id));
+    } catch (error: any) {
+      alert(error?.response?.data?.message || error?.message || 'Failed to delete candidate.');
+    } finally {
+      setDeletingCandidateId(null);
     }
   };
 
@@ -580,12 +644,30 @@ export function CandidatesPage() {
             </Button>
             <Button
               variant="outline"
-              onClick={openBulkEmailDialog}
+              onClick={handleDownloadAllCandidatePdfs}
+              disabled={uploading || generating || downloadingAll || downloadableCandidates.length === 0}
+              className="gap-2"
+            >
+              {downloadingAll ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+              {downloadingAll ? 'Preparing PDFs...' : `Download All PDFs (${downloadableCandidates.length})`}
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => openBulkEmailDialog()}
               disabled={uploading || generating || bulkCandidates.length === 0}
               className="gap-2"
             >
               <Mail className="h-4 w-4" />
               Email All ({bulkCandidates.length})
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => openBulkEmailDialog(true)}
+              disabled={uploading || generating || allEmailCandidates.length === 0}
+              className="gap-2"
+            >
+              <Mail className="h-4 w-4" />
+              Resend All ({allEmailCandidates.length})
             </Button>
             <Button
               onClick={() => { setShowBulkGenDialog(true); setBulkGenScope('uploaded'); }}
@@ -610,17 +692,18 @@ export function CandidatesPage() {
               />
             </div>
 
-            <div className="relative">
+            <div className="relative w-44">
               <select
-                className="h-10 rounded-md border border-gray-300 bg-white pl-3 pr-10 text-sm appearance-none cursor-pointer hover:border-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-200"
+                className={`h-10 w-full rounded-md border border-gray-300 bg-white pl-3 pr-10 text-sm appearance-none cursor-pointer hover:border-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-200 ${positionFilter ? 'text-gray-900' : 'text-transparent'}`}
                 value={positionFilter}
                 onChange={(e) => setPositionFilter(e.target.value)}
               >
-                <option value="">Position</option>
+                <option value="" hidden />
                 {positions.map((p) => (
-                  <option key={p} value={p}>{p}</option>
+                  <option key={p} value={p} className="text-gray-900">{p}</option>
                 ))}
               </select>
+              {!positionFilter && <span className="absolute left-3 top-1/2 -translate-y-1/2 text-base text-gray-700 pointer-events-none">Position</span>}
               <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400 pointer-events-none" />
             </div>
 
@@ -639,27 +722,6 @@ export function CandidatesPage() {
               <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400 pointer-events-none" />
             </div>
 
-            <div className="flex items-center gap-2 ml-auto">
-              <Input
-                placeholder="App# or comma-separated list"
-                value={appNumbersInput}
-                onChange={(e) => setAppNumbersInput(e.target.value)}
-                className="min-w-[220px]"
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    setShowBulkGenDialog(true);
-                    setBulkGenScope('filtered');
-                  }
-                }}
-              />
-              <Button
-                variant="outline"
-                onClick={() => { setShowBulkGenDialog(true); setBulkGenScope('filtered'); }}
-                disabled={uploading || generating}
-              >
-                Generate
-              </Button>
-            </div>
           </div>
         </div>
 
@@ -777,6 +839,18 @@ export function CandidatesPage() {
                             <Edit className="h-3.5 w-3.5" />
                             Edit
                           </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-8 px-2 text-xs gap-1 text-gray-600 hover:text-red-700 hover:bg-red-50"
+                            onClick={() => handleDeleteCandidate(c)}
+                            disabled={deletingCandidateId !== null}
+                          >
+                            {deletingCandidateId === getCandidateId(c)
+                              ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              : <Trash2 className="h-3.5 w-3.5" />}
+                            Delete
+                          </Button>
                         </div>
                       </td>
                     </tr>
@@ -880,6 +954,24 @@ export function CandidatesPage() {
               <p className="font-medium">{pendingRows.length} row(s) found in the uploaded worksheet.</p>
               <p className="mt-1">This is your Excel sheet exactly as uploaded. Only rows with a Registration/Application Number are imported and used to generate call letters. Blank continuation rows stay visible but are ignored.</p>
             </div>
+            <div className="max-w-md space-y-1.5">
+              <Label htmlFor="upload-position">Position for this upload (optional)</Label>
+              <Input
+                id="upload-position"
+                list="candidate-position-options"
+                value={uploadPosition}
+                onChange={(event) => setUploadPosition(event.target.value)}
+                placeholder="Enter or choose a position"
+                disabled={uploading}
+              />
+              <datalist id="candidate-position-options">
+                {[...new Set([
+                  ...positions,
+                  ...savedTemplates.map((template) => template.position).filter((value): value is string => typeof value === 'string' && Boolean(value.trim())),
+                ])].map((value) => <option key={value} value={value} />)}
+              </datalist>
+              <p className="text-xs text-muted-foreground">If set, this position is saved for every candidate in this upload. Leave blank to use positions from the Excel sheet.</p>
+            </div>
             {workbookSheets.length > 1 && (
               <div className="flex items-center gap-3">
                 <Label className="whitespace-nowrap">Worksheet to preview</Label>
@@ -905,73 +997,6 @@ export function CandidatesPage() {
             <Button disabled={uploading || candidatePreviewRows.length === 0 || invalidPreviewRows.length > 0 || !['applicationNumber', 'name'].every((field) => Object.values(headerMap).includes(field))} onClick={() => confirmMappingAndUpload()}>
               {uploading ? 'Uploading...' : `Upload & Generate ${candidatePreviewRows.length} Call Letter${candidatePreviewRows.length === 1 ? '' : 's'}`}
             </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={!!previewLetter} onOpenChange={(open) => { if (!open) setPreviewLetter(null); }}>
-        <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>Call Letter Preview - {previewLetter?.applicationNumber}</DialogTitle>
-          </DialogHeader>
-          {previewLetter && (
-            <div className="space-y-4 text-sm">
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <p className="text-gray-500 text-xs">Candidate Name</p>
-                  <p className="font-medium">{previewLetter.candidateName}</p>
-                </div>
-                <div>
-                  <p className="text-gray-500 text-xs">Position</p>
-                  <p className="font-medium">{previewLetter.position}</p>
-                </div>
-                <div>
-                  <p className="text-gray-500 text-xs">Advertisement No.</p>
-                  <p className="font-medium">{previewLetter.advertisementNumber}</p>
-                </div>
-                <div>
-                  <p className="text-gray-500 text-xs">Advertisement Date</p>
-                  <p className="font-medium">{previewLetter.advertisementDate}</p>
-                </div>
-                <div>
-                  <p className="text-gray-500 text-xs">Reporting Time</p>
-                  <p className="font-medium">{previewLetter.reportingTime}</p>
-                </div>
-                <div>
-                  <p className="text-gray-500 text-xs">Venue</p>
-                  <p className="font-medium">{previewLetter.venue}</p>
-                </div>
-                <div>
-                  <p className="text-gray-500 text-xs">Reporting Location</p>
-                  <p className="font-medium">{previewLetter.reportingLocation}</p>
-                </div>
-                <div>
-                  <p className="text-gray-500 text-xs">Status</p>
-                  <StatusBadge status={previewLetter.status} />
-                </div>
-              </div>
-              <div>
-                <p className="text-gray-500 text-xs mb-1">Selection Process</p>
-                <div className="flex flex-wrap gap-1">
-                  {previewLetter.selectionProcess.map((s, i) => (
-                    <span key={i} className="px-2 py-0.5 rounded bg-gray-100 text-gray-700 text-xs">{s}</span>
-                  ))}
-                </div>
-              </div>
-              <div>
-                <p className="text-gray-500 text-xs mb-1">Required Documents</p>
-                <ul className="list-disc list-inside text-gray-700 space-y-0.5">
-                  {previewLetter.requiredDocuments.map((d, i) => (
-                    <li key={i}>{d}</li>
-                  ))}
-                </ul>
-              </div>
-            </div>
-          )}
-          <div className="flex justify-end gap-2 mt-4">
-            <DialogClose asChild>
-              <Button variant="outline">Close</Button>
-            </DialogClose>
           </div>
         </DialogContent>
       </Dialog>
@@ -1031,13 +1056,22 @@ export function CandidatesPage() {
       <Dialog open={bulkEmailOpen} onOpenChange={(v) => { if (!v && !sending) setBulkEmailOpen(false); }}>
         <DialogContent className="w-[calc(100vw-2rem)] max-w-3xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>Send Email to All Candidates</DialogTitle>
+            <DialogTitle>{resendingAll ? 'Resend Email to All Candidates' : 'Send Email to All Candidates'}</DialogTitle>
           </DialogHeader>
 
           <div className="space-y-4">
-            <div className="rounded-md border border-blue-100 bg-blue-50 px-3 py-2 text-sm text-blue-800">
-              {bulkCandidates.length} generated candidate{bulkCandidates.length === 1 ? '' : 's'} will receive this email.
+            <div className="rounded-md border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-700">
+              Sending from: <span className="font-medium text-gray-900">{senderEmail}</span>
             </div>
+            {resendingAll ? (
+              <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                This will send call letters to all {allEmailCandidates.length} generated candidate{allEmailCandidates.length === 1 ? '' : 's'} with an email address, including candidates previously marked as sent.
+              </div>
+            ) : (
+              <div className="rounded-md border border-blue-100 bg-blue-50 px-3 py-2 text-sm text-blue-800">
+                {bulkCandidates.length} generated candidate{bulkCandidates.length === 1 ? '' : 's'} will receive this email.
+              </div>
+            )}
 
             <div className="space-y-2">
               <Label>Subject</Label>
@@ -1045,48 +1079,54 @@ export function CandidatesPage() {
             </div>
 
             <div className="space-y-2">
-              <Label>Message (HTML)</Label>
+              <Label>Message</Label>
               <textarea
-                className="w-full h-32 rounded-md border border-gray-300 p-2 text-sm"
-                value={bulkEmailForm.html}
-                onChange={(e) => setBulkEmailForm({ ...bulkEmailForm, html: e.target.value })}
+                className="w-full min-h-72 resize-y rounded-md border border-gray-300 p-2 text-sm"
+                value={bulkEmailForm.text}
+                onChange={(e) => setBulkEmailForm({ ...bulkEmailForm, text: e.target.value })}
               />
             </div>
 
-            <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Label>Attach Documents (Optional)</Label>
               <input
-                ref={syllabusInputRef}
+                ref={bulkSyllabusInputRef}
                 type="file"
                 accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                 multiple
                 className="hidden"
                 onChange={(e) => {
-                  const files = e.target.files;
-                  if (files && files.length > 0) setSyllabusFiles((prev) => [...prev, ...Array.from(files)]);
-                  if (syllabusInputRef.current) syllabusInputRef.current.value = '';
+                  const files = Array.from(e.currentTarget.files || []);
+                  if (files.length > 0) setSyllabusFiles((prev) => [...prev, ...files]);
+                  if (bulkSyllabusInputRef.current) bulkSyllabusInputRef.current.value = '';
                 }}
               />
-              {syllabusFiles.length === 0 ? (
-                <Button type="button" variant="outline" onClick={() => syllabusInputRef.current?.click()}>
-                  Choose Files
-                </Button>
-              ) : (
-                <>
-                  <AttachmentList files={syllabusFiles} onRemove={(index) => setSyllabusFiles((prev) => prev.filter((_, i) => i !== index))} />
-                  <Button type="button" variant="outline" size="sm" onClick={() => syllabusInputRef.current?.click()}>
-                    Add More
-                  </Button>
-                </>
-              )}
+              <Button type="button" variant="outline" onClick={() => bulkSyllabusInputRef.current?.click()}>
+                {syllabusFiles.length === 0 ? 'Choose Files' : 'Add More'}
+              </Button>
+              {syllabusFiles.map((file, index) => (
+                <div key={`${file.name}-${file.lastModified}-${index}`} className="flex max-w-full items-center gap-1 rounded-md border border-green-200 bg-green-50 px-2 py-1 text-sm">
+                  <Paperclip className="h-3.5 w-3.5 shrink-0 text-green-700" />
+                  <span className="max-w-48 truncate" title={file.name}>{file.name}</span>
+                  <button
+                    type="button"
+                    className="ml-1 rounded p-1 text-muted-foreground hover:bg-green-100 hover:text-foreground"
+                    aria-label={`Remove ${file.name}`}
+                    onClick={() => setSyllabusFiles((current) => current.filter((_item, itemIndex) => itemIndex !== index))}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+              <span className="text-xs text-muted-foreground">PDF or DOCX, up to 10 files</span>
             </div>
 
-            <EmailPreview subject={bulkEmailForm.subject} html={bulkEmailForm.html} />
+            <EmailPreview subject={bulkEmailForm.subject} text={bulkEmailForm.text} />
 
             <div className="sticky bottom-0 flex justify-end gap-2 border-t border-gray-200 bg-background pt-3">
               <Button variant="outline" onClick={() => setBulkEmailOpen(false)} disabled={sending}>Cancel</Button>
-              <Button onClick={handleSendBulkEmail} disabled={sending}>
-                {sending ? 'Sending...' : 'Send to All'}
+              <Button onClick={handleSendBulkEmail} disabled={sending || !bulkEmailForm.text.trim()}>
+                {sending ? 'Sending...' : resendingAll ? 'Resend to All' : 'Send to All'}
               </Button>
             </div>
           </div>
@@ -1100,6 +1140,9 @@ export function CandidatesPage() {
           </DialogHeader>
 
           <div className="space-y-4">
+            <div className="rounded-md border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-700">
+              Sending from: <span className="font-medium text-gray-900">{senderEmail}</span>
+            </div>
             <div className="space-y-2">
               <Label>To</Label>
               <Input value={emailForm.to} onChange={(e) => setEmailForm({ ...emailForm, to: e.target.value })} />
@@ -1111,15 +1154,15 @@ export function CandidatesPage() {
             </div>
 
             <div className="space-y-2">
-              <Label>Message (HTML)</Label>
+              <Label>Message</Label>
               <textarea
-                className="w-full h-32 rounded-md border border-gray-300 p-2 text-sm"
-                value={emailForm.html}
-                onChange={(e) => setEmailForm({ ...emailForm, html: e.target.value })}
+                className="w-full min-h-72 resize-y rounded-md border border-gray-300 p-2 text-sm"
+                value={emailForm.text}
+                onChange={(e) => setEmailForm({ ...emailForm, text: e.target.value })}
               />
             </div>
 
-            <EmailPreview subject={emailForm.subject} html={emailForm.html} />
+            <EmailPreview subject={emailForm.subject} text={emailForm.text} />
 
             <div className="space-y-2">
               <Label>Attach Documents (Optional)</Label>
@@ -1161,7 +1204,7 @@ export function CandidatesPage() {
               <Button variant="outline" onClick={() => setEmailOpen(false)} disabled={sending}>
                 Cancel
               </Button>
-              <Button onClick={handleSendEmail} disabled={sending || !emailForm.to}>
+              <Button onClick={handleSendEmail} disabled={sending || !emailForm.to || !emailForm.text.trim()}>
                 {sending ? 'Sending...' : 'Send Email'}
               </Button>
             </div>

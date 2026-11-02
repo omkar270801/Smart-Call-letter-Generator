@@ -1,7 +1,5 @@
 @import "tailwindcss";
 
-@custom-variant dark (&:is(.dark *));
-
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -18,7 +16,7 @@
   --color-input: var(--input);
   --color-ring: var(--ring);
   --color-card: var(--card);
-  --color-card-foreground: var(--card-foreground);
+  --color-card-foreground: var(--card-foreground);    
   --color-sidebar: var(--sidebar);
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar-accent: var(--sidebar-accent);
@@ -124,29 +122,34 @@ body {
   margin: 0 auto;
 }
 
+.docx-preview-container table {
+  float: none !important;
+  clear: both;
+  position: static !important;
+  max-width: 100%;
+}
+
+.docx-preview-container td,
+.docx-preview-container th {
+  white-space: normal !important;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .call-letter-page .letter-greeting {
   margin-bottom: 8pt;
 }
 
 .call-letter-page .numbered-list {
-  list-style: none;
-  padding: 0;
+  list-style: decimal;
+  padding-left: 0.49in;
   margin: 0;
-  counter-reset: letter-counter;
 }
 
 .call-letter-page .numbered-list > li {
-  counter-increment: letter-counter;
   margin-bottom: 0;
   text-align: justify;
-  padding-left: 0.49in;
-  text-indent: -0.49in;
   margin-top: 0;
-}
-
-.call-letter-page .numbered-list > li::before {
-  content: counter(letter-counter) ". ";
-  font-weight: normal;
 }
 
 .call-letter-page .numbered-list > li.bold-provisional strong,

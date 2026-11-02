@@ -1,11 +1,13 @@
 import { Router, Response } from 'express';
 import multer from 'multer';
+import { randomUUID } from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import PizZip from 'pizzip';
 import Docxtemplater from 'docxtemplater';
 import { prisma } from '../lib/prisma';
 import { AuthRequest, authMiddleware } from '../middleware/auth';
+import { resolveTemplatePath } from '../lib/templatePath';
 
 const router = Router();
 
@@ -27,7 +29,7 @@ const wordUpload = multer({
         '_'
       );
 
-      cb(null, `${Date.now()}-${safeName}`);
+      cb(null, `${randomUUID()}-${safeName}`);
     },
   }),
 
@@ -36,13 +38,13 @@ const wordUpload = multer({
   },
 
   fileFilter: (_req, file, cb) => {
-    const isDocx =
-      file.mimetype ===
-        'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
-      file.mimetype === 'application/octet-stream' ||
-      /\.docx$/i.test(file.originalname);
-
-    cb(null, isDocx);
+    // The importer reads the OOXML ZIP package; legacy .doc files cannot be
+    // parsed here. Some browsers report DOCX as application/zip or octet-stream,
+    // so use the filename extension as the reliable format check.
+    if (!/\.docx$/i.test(file.originalname)) {
+      return cb(new Error('Please choose a .docx Word document. Legacy .doc files are not supported.'));
+    }
+    cb(null, true);
   },
 });
 
@@ -56,7 +58,9 @@ function handleWordUpload(
       const message =
         (error as { code?: string }).code === 'LIMIT_FILE_SIZE'
           ? 'The uploaded file exceeds the 10 MB limit.'
-          : 'Unable to upload Word document.';
+          : error instanceof Error && error.message
+            ? error.message
+            : 'Unable to upload Word document.';
       return res.status(400).json({ message });
     }
     next();
@@ -229,20 +233,12 @@ router.post(
         templateData = {},
       } = req.body || {};
 
-      if (
-        typeof documentPath !== 'string' ||
-        !documentPath.startsWith('/uploads/templates/')
-      ) {
+      const filePath = typeof documentPath === 'string' ? resolveTemplatePath(documentPath) : null;
+      if (!filePath) {
         return res.status(400).json({
           message: 'A valid imported document is required.',
         });
       }
-
-      const filePath = path.join(
-        __dirname,
-        '../..',
-        documentPath.replace(/^\//, '')
-      );
 
       if (!fs.existsSync(filePath)) {
         return res.status(404).json({
@@ -327,13 +323,9 @@ router.get(
         });
       }
 
-      const filePath = path.join(
-        __dirname,
-        '../..',
-        template.documentPath.replace(/^\//, '')
-      );
+      const filePath = resolveTemplatePath(template.documentPath);
 
-      if (!fs.existsSync(filePath)) {
+      if (!filePath || !fs.existsSync(filePath)) {
         return res.status(404).json({
           message: 'Word template file is unavailable',
         });
@@ -404,6 +396,9 @@ router.post(
       }
 
       const isWordTemplate = type === 'WORD';
+      const wordFilePath = isWordTemplate && typeof documentPath === 'string'
+        ? resolveTemplatePath(documentPath)
+        : null;
 
       if (
         !isWordTemplate &&
@@ -417,8 +412,7 @@ router.post(
 
       if (
         isWordTemplate &&
-        (typeof documentPath !== 'string' ||
-          !documentPath.startsWith('/uploads/templates/'))
+        (!wordFilePath || !fs.existsSync(wordFilePath))
       ) {
         return res.status(400).json({
           message:
@@ -498,14 +492,30 @@ router.put(
         fieldMapping,
         templateData,
       } = req.body || {};
+      const positionProvided = Object.prototype.hasOwnProperty.call(req.body || {}, 'position');
 
-      const updated =
-        await prisma.recruitmentTemplate.updateMany({
+      if (positionProvided && position !== null && typeof position !== 'string') {
+        return res.status(400).json({ message: 'Position must be text or null.' });
+      }
+
+      if (documentPath !== undefined) {
+        const filePath = typeof documentPath === 'string' ? resolveTemplatePath(documentPath) : null;
+        if (!filePath || !fs.existsSync(filePath)) {
+          return res.status(400).json({ message: 'A valid imported Word document is required.' });
+        }
+      }
+
+      const result = await prisma.$transaction(async (tx) => {
+        const existing = await tx.recruitmentTemplate.findFirst({
           where: {
             id: String(req.params.id),
             createdBy: req.userId as string,
           },
+        });
+        if (!existing) return null;
 
+        const template = await tx.recruitmentTemplate.update({
+          where: { id: existing.id },
           data: {
             ...(typeof name === 'string'
               ? { name: name.trim() }
@@ -515,8 +525,8 @@ router.put(
               ? { description }
               : {}),
 
-            ...(typeof position === 'string'
-              ? { position }
+            ...(positionProvided
+              ? { position: typeof position === 'string' ? position.trim() || null : null }
               : {}),
 
             ...(typeof documentPath === 'string'
@@ -540,20 +550,23 @@ router.put(
           },
         });
 
-      if (!updated.count) {
+        const candidatesUpdated = positionProvided
+          ? await tx.candidate.updateMany({
+              where: { callLetterTemplateId: existing.id },
+              data: { position: typeof position === 'string' ? position.trim() || null : null },
+            })
+          : { count: 0 };
+
+        return { template, candidatesUpdated: candidatesUpdated.count };
+      });
+
+      if (!result) {
         return res.status(404).json({
           message: 'Template not found',
         });
       }
 
-      const template =
-        await prisma.recruitmentTemplate.findUnique({
-          where: {
-            id: String(req.params.id),
-          },
-        });
-
-      return res.json(template);
+      return res.json({ ...result.template, candidatesUpdated: result.candidatesUpdated });
     } catch (error) {
       return res.status(500).json({
         message: 'Failed to update template',
@@ -628,18 +641,29 @@ router.delete(
   '/:id',
   async (req: AuthRequest, res: Response) => {
     try {
-      const deleted =
-        await prisma.recruitmentTemplate.deleteMany({
-          where: {
-            id: String(req.params.id),
-            createdBy: req.userId as string,
-          },
-        });
-
-      if (!deleted.count) {
+      const template = await prisma.recruitmentTemplate.findFirst({
+        where: { id: String(req.params.id), createdBy: req.userId as string },
+      });
+      if (!template) {
         return res.status(404).json({
           message: 'Template not found',
         });
+      }
+
+      await prisma.$transaction(async (tx) => {
+        await tx.candidate.updateMany({
+          where: { callLetterTemplateId: template.id },
+          data: { callLetterGenerated: false, callLetterTemplateId: null, emailSent: false },
+        });
+        await tx.recruitmentTemplate.delete({ where: { id: template.id } });
+      });
+
+      if (template.documentPath) {
+        const otherReferences = await prisma.recruitmentTemplate.count({ where: { documentPath: template.documentPath } });
+        const filePath = resolveTemplatePath(template.documentPath);
+        if (!otherReferences && filePath) {
+          try { fs.rmSync(filePath, { force: true }); } catch (error) { console.warn('Could not remove unused Word template file:', (error as Error).message); }
+        }
       }
 
       return res.json({

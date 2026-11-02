@@ -1,4 +1,6 @@
 import { Router, Response } from 'express';
+import { randomUUID } from 'crypto';
+import os from 'os';
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
@@ -25,7 +27,7 @@ const getMammoth = (): typeof mammothType => {
 import puppeteer from 'puppeteer';
 import { prisma } from '../lib/prisma';
 import { AuthRequest, authMiddleware } from '../middleware/auth';
-import { generateLettersByApplications, convertDocxToPdf } from '../lib/generator';
+import { generateCandidatePdfBuffer, generateLettersByApplications, convertDocxToPdf } from '../lib/generator';
 
 function serializeError(error: unknown): string {
   try {
@@ -51,15 +53,34 @@ const router = Router();
 
 const uploadDir = path.join(__dirname, '../../uploads');
 if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
-const generatedDocumentDir = path.join(uploadDir, 'generated');
-if (!fs.existsSync(generatedDocumentDir)) fs.mkdirSync(generatedDocumentDir, { recursive: true });
+
+function resolveUploadPath(savedPath: string): string | null {
+  const normalizedPath = savedPath.replace(/\\/g, '/');
+  if (!normalizedPath.startsWith('/uploads/')) return null;
+  const root = path.resolve(uploadDir);
+  const resolved = path.resolve(__dirname, '../..', normalizedPath.slice(1));
+  const relative = path.relative(root, resolved);
+  return !relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) ? null : resolved;
+}
+
+function safeFileToken(value: string): string {
+  return value.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120) || 'CallLetter';
+}
 
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => cb(null, uploadDir),
-  filename: (_req, file, cb) => cb(null, `${Date.now()}-${file.originalname}`),
+  filename: (_req, file, cb) => cb(null, `${randomUUID()}${path.extname(file.originalname).toLowerCase()}`),
 });
 
-const upload = multer({ storage, limits: { fileSize: 5 * 1024 * 1024 } });
+const upload = multer({
+  storage,
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const allowed = ['.jpg', '.jpeg', '.png', '.webp'].includes(path.extname(file.originalname).toLowerCase())
+      && ['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype);
+    cb(null, allowed);
+  },
+});
 
 router.use(authMiddleware);
 
@@ -324,9 +345,18 @@ router.get('/:id', async (req: AuthRequest, res: Response) => {
 
 router.post('/', async (req: AuthRequest, res: Response) => {
   try {
-    const { id: _id, _id: _legacyId, photoPreview: _photoPreview, ...body } = req.body as any;
+    const {
+      id: _id,
+      _id: _legacyId,
+      photoPreview: _photoPreview,
+      generatedDocxPath: _generatedDocxPath,
+      generatedPdfPath: _generatedPdfPath,
+      templateSnapshot: _templateSnapshot,
+      ...body
+    } = req.body as any;
     const data = {
       ...body,
+      status: 'draft',
       createdBy: req.userId as string,
       selectionProcess: Array.isArray(body.selectionProcess) ? body.selectionProcess : [],
       requiredDocuments: Array.isArray(body.requiredDocuments) ? body.requiredDocuments : [],
@@ -355,9 +385,13 @@ router.put('/:id', async (req: AuthRequest, res: Response) => {
       photoPreview: _photoPreview,
       createdAt: _createdAt,
       updatedAt: _updatedAt,
+      generatedDocxPath: _generatedDocxPath,
+      generatedPdfPath: _generatedPdfPath,
+      templateSnapshot: _templateSnapshot,
       ...rest
     } = body;
     const data: any = { ...rest };
+    delete data.status;
     if (Array.isArray(body.selectionProcess)) data.selectionProcess = body.selectionProcess;
     if (Array.isArray(body.requiredDocuments)) data.requiredDocuments = body.requiredDocuments;
     if (Array.isArray(body.customDocuments)) data.customDocuments = body.customDocuments;
@@ -414,6 +448,48 @@ router.post('/upload-photo', upload.single('photo'), (req: AuthRequest, res: Res
   res.json({ url: `/uploads/${req.file.filename}` });
 });
 
+router.post('/candidate-pdfs/download-all', async (req: AuthRequest, res: Response) => {
+  const applicationNumbers: unknown = req.body?.applicationNumbers;
+  if (!Array.isArray(applicationNumbers) || applicationNumbers.length === 0 || applicationNumbers.length > 1000
+    || applicationNumbers.some((applicationNumber) => typeof applicationNumber !== 'string' || !applicationNumber.trim())) {
+    return res.status(400).json({ message: 'Select generated candidate call letters to download.' });
+  }
+
+  try {
+    const selectedApplicationNumbers = [...new Set(applicationNumbers.map((applicationNumber: string) => applicationNumber.trim()))];
+    const candidates = await prisma.candidate.findMany({
+      where: {
+        applicationNumber: { in: selectedApplicationNumbers },
+        callLetterGenerated: true,
+      },
+      orderBy: { applicationNumber: 'asc' },
+      select: { applicationNumber: true },
+    });
+    if (candidates.length === 0) {
+      return res.status(400).json({ message: 'No generated call letters are available to download.' });
+    }
+
+    const archive = new PizZip();
+    for (const candidate of candidates) {
+      const pdf = await generateCandidatePdfBuffer(candidate.applicationNumber, req.userId as string);
+      archive.file(`CallLetter_${safeFileToken(candidate.applicationNumber)}.pdf`, pdf);
+    }
+
+    const zipBuffer = archive.generate({
+      type: 'nodebuffer',
+      compression: 'DEFLATE',
+      compressionOptions: { level: 6 },
+    });
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', 'attachment; filename="Candidate_Call_Letters.zip"');
+    res.setHeader('Content-Length', zipBuffer.length);
+    return res.send(zipBuffer);
+  } catch (error) {
+    console.error('Failed to prepare candidate call-letter download.', serializeError(error));
+    return res.status(500).json({ message: 'Failed to download candidate call letters.', error: serializeError(error) });
+  }
+});
+
 router.post('/generate-by-applications', async (req: AuthRequest, res: Response) => {
   try {
     const { applicationNumbers, templateId } = req.body as { applicationNumbers?: string[]; templateId?: string };
@@ -424,19 +500,32 @@ router.post('/generate-by-applications', async (req: AuthRequest, res: Response)
       return res.status(400).json({ message: 'Select a saved recruitment template before generating letters.' });
     }
 
-    const created = await generateLettersByApplications(applicationNumbers, templateId, req.userId as string);
-    res.json({ message: `${created.length} letters generated`, letters: created });
+    const generated = await generateLettersByApplications(applicationNumbers, templateId, req.userId as string);
+    res.json({ message: `${generated.count} letters generated for candidates`, count: generated.count, applicationNumbers: generated.applicationNumbers });
   } catch (error) {
     console.error(error);
     res.status(500).json({ message: 'Failed to generate letters', error: serializeError(error) });
   }
 });
 
+router.get('/candidate/:applicationNumber/pdf', async (req: AuthRequest, res: Response) => {
+  try {
+    const applicationNumber = String(req.params.applicationNumber || '').trim();
+    const buffer = await generateCandidatePdfBuffer(applicationNumber, req.userId as string);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="CallLetter_${safeFileToken(applicationNumber)}.pdf"`);
+    res.setHeader('Content-Length', buffer.length);
+    return res.send(buffer);
+  } catch (error) {
+    return res.status(500).json({ message: 'Failed to generate call letter PDF', error: serializeError(error) });
+  }
+});
+
 router.get('/:id/docx', async (req: AuthRequest, res: Response) => {
   const letter = await prisma.callLetter.findFirst({ where: { id: String(req.params.id), createdBy: req.userId as string } });
   if (!letter?.generatedDocxPath) return res.status(404).json({ message: 'Generated Word letter not found.' });
-  const filePath = path.join(__dirname, '../..', letter.generatedDocxPath.replace(/^\//, ''));
-  if (!fs.existsSync(filePath)) return res.status(404).json({ message: 'Generated Word letter file is unavailable.' });
+  const filePath = resolveUploadPath(letter.generatedDocxPath);
+  if (!filePath || !fs.existsSync(filePath)) return res.status(404).json({ message: 'Generated Word letter file is unavailable.' });
   res.download(filePath, `CallLetter_${letter.applicationNumber}.docx`);
 });
 
@@ -460,8 +549,8 @@ router.get('/:id/pdf', async (req: AuthRequest, res: Response) => {
     // A generated DOCX is the layout source of truth. Re-export it so older
     // letters also benefit from the table-width preserving PDF converter.
     if (letter.generatedPdfPath && !letter.generatedDocxPath) {
-      const pdfFilePath = path.join(__dirname, '../..', letter.generatedPdfPath.replace(/^\//, ''));
-      if (fs.existsSync(pdfFilePath)) {
+      const pdfFilePath = resolveUploadPath(letter.generatedPdfPath);
+      if (pdfFilePath && fs.existsSync(pdfFilePath)) {
         const buffer = fs.readFileSync(pdfFilePath);
         res.setHeader('Content-Type', 'application/pdf');
         res.setHeader('Content-Disposition', `attachment; filename="CallLetter_${letter.applicationNumber || letter.id}.pdf"`);
@@ -472,9 +561,9 @@ router.get('/:id/pdf', async (req: AuthRequest, res: Response) => {
 
     // If a generated DOCX exists, convert it on-the-fly and return
     if (letter.generatedDocxPath) {
-      const docxFilePath = path.join(__dirname, '../..', letter.generatedDocxPath.replace(/^\//, ''));
-      if (fs.existsSync(docxFilePath)) {
-        const tempPdfPath = path.join(generatedDocumentDir, `temp-${Date.now()}-${letter.id}.pdf`);
+      const docxFilePath = resolveUploadPath(letter.generatedDocxPath);
+      if (docxFilePath && fs.existsSync(docxFilePath)) {
+        const tempPdfPath = path.join(os.tmpdir(), `call-letter-${Date.now()}-${letter.id}.pdf`);
         try {
           await convertDocxToPdf(docxFilePath, tempPdfPath);
           const buffer = fs.readFileSync(tempPdfPath);
@@ -493,34 +582,11 @@ router.get('/:id/pdf', async (req: AuthRequest, res: Response) => {
 
     // As a last step, regenerate the letter using the saved template and serve the newly created file
     try {
-      const created = await generateLettersByApplications([letter.applicationNumber], String(letter.templateId), req.userId as string);
-      if (created && created.length > 0) {
-        const updated = await prisma.callLetter.findUnique({ where: { id: created[0].id } });
-        if (updated?.generatedPdfPath) {
-          const buffer = fs.readFileSync(path.join(__dirname, '../..', updated.generatedPdfPath.replace(/^\//, '')));
-          res.setHeader('Content-Type', 'application/pdf');
-          res.setHeader('Content-Disposition', `attachment; filename="CallLetter_${updated.applicationNumber || updated.id}.pdf"`);
-          res.setHeader('Content-Length', buffer.length);
-          return res.send(buffer);
-        }
-        if (updated?.generatedDocxPath) {
-          const tempPdfPath = path.join(generatedDocumentDir, `temp-${Date.now()}-${updated.id}.pdf`);
-          try {
-            await convertDocxToPdf(path.join(__dirname, '../..', updated.generatedDocxPath.replace(/^\//, '')), tempPdfPath);
-            const buffer = fs.readFileSync(tempPdfPath);
-            res.setHeader('Content-Type', 'application/pdf');
-            res.setHeader('Content-Disposition', `attachment; filename="CallLetter_${updated.applicationNumber || updated.id}.pdf"`);
-            res.setHeader('Content-Length', buffer.length);
-            res.send(buffer);
-            fs.unlink(tempPdfPath, () => undefined);
-            return;
-          } catch (pdfErr) {
-            console.warn('On-demand DOCX-to-PDF conversion failed:', pdfErr);
-            return res.status(500).json({ message: 'Failed to convert DOCX to PDF', error: String(pdfErr) });
-          }
-        }
-      }
-      return res.status(500).json({ message: 'Failed to regenerate letter from template' });
+      const buffer = await generateCandidatePdfBuffer(letter.applicationNumber, req.userId as string);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="CallLetter_${letter.applicationNumber || letter.id}.pdf"`);
+      res.setHeader('Content-Length', buffer.length);
+      return res.send(buffer);
     } catch (err) {
       console.error('Regeneration error:', err);
       return res.status(500).json({ message: 'Failed to regenerate letter from template', error: String(err) });
@@ -531,37 +597,6 @@ router.get('/:id/pdf', async (req: AuthRequest, res: Response) => {
       message: 'Failed to generate PDF',
       error: serializeError(error),
     });
-  }
-});
-
-router.post('/fix-all-drafts', async (req: AuthRequest, res: Response) => {
-  try {
-    const drafts = await prisma.callLetter.findMany({
-      where: { createdBy: req.userId as string, status: 'draft', templateId: { not: null } },
-    });
-    if (drafts.length === 0) {
-      return res.json({ message: 'No drafts to fix.', count: 0 });
-    }
-
-    const grouped = new Map<string, string[]>();
-    for (const d of drafts) {
-      const tid = String(d.templateId || '');
-      if (!tid) continue;
-      const arr = grouped.get(tid) || [];
-      arr.push(d.applicationNumber);
-      grouped.set(tid, arr);
-    }
-
-    let totalFixed = 0;
-    for (const [templateId, applicationNumbers] of grouped) {
-      const created = await generateLettersByApplications(applicationNumbers, templateId, req.userId as string);
-      totalFixed += created.length;
-    }
-
-    res.json({ message: `${totalFixed} draft(s) fixed`, count: totalFixed });
-  } catch (error) {
-    console.error('Fix all drafts error:', error);
-    res.status(500).json({ message: 'Failed to fix drafts', error: serializeError(error) });
   }
 });
 

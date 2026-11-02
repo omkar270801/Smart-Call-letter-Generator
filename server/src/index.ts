@@ -1,6 +1,7 @@
+import './lib/env';
 import express from 'express';
 import cors from 'cors';
-import dotenv from 'dotenv';
+import fs from 'fs';
 import path from 'path';
 import authRoutes from './routes/auth';
 import letterRoutes from './routes/letters';
@@ -9,10 +10,27 @@ import emailRoutes from './routes/email';
 import templateRoutes from './routes/templates';
 import emailDraftRoutes from './routes/emailDrafts';
 
-dotenv.config();
-
 const app = express();
 const PORT = process.env.PORT || 5000;
+const generatedOutputDir = path.join(__dirname, '../uploads/generated');
+
+function clearLegacyGeneratedFiles(attempt = 0): void {
+  if (!fs.existsSync(generatedOutputDir)) return;
+  let lockedFilesRemain = false;
+  for (const entry of fs.readdirSync(generatedOutputDir, { withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    try {
+      fs.unlinkSync(path.join(generatedOutputDir, entry.name));
+    } catch {
+      lockedFilesRemain = true;
+    }
+  }
+  if (lockedFilesRemain && attempt < 5) {
+    setTimeout(() => clearLegacyGeneratedFiles(attempt + 1), 5000).unref();
+  }
+}
+
+clearLegacyGeneratedFiles();
 
 app.use(cors({ origin: process.env.CLIENT_URL || 'http://localhost:5173', credentials: true }));
 app.use(express.json({ limit: '50mb' }));

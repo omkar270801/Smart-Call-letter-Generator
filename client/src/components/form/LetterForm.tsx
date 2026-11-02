@@ -36,26 +36,20 @@ export function LetterForm({ onSave }: LetterFormProps) {
   );
 
   useEffect(() => {
-    const updates: Partial<CallLetterData> = {};
+    const nextToggles = { ...letterData.clauseToggles };
     if (letterData.isGovernmentEmployee) {
-      updates.clauseToggles = { ...letterData.clauseToggles, nocRequired: true };
+      nextToggles.nocRequired = true;
     }
     if (letterData.hasDistanceEducation) {
-      updates.clauseToggles = {
-        ...(updates.clauseToggles || letterData.clauseToggles),
-        distanceEducationClause: true,
-      };
+      nextToggles.distanceEducationClause = true;
     }
     if (letterData.hasCGPA) {
-      updates.clauseToggles = {
-        ...(updates.clauseToggles || letterData.clauseToggles),
-        cgpaConversionClause: true,
-      };
+      nextToggles.cgpaConversionClause = true;
     }
-    if (Object.keys(updates).length > 0) {
-      setLetterData(updates);
+    if (JSON.stringify(nextToggles) !== JSON.stringify(letterData.clauseToggles)) {
+      setLetterData({ clauseToggles: nextToggles });
     }
-  }, [letterData.isGovernmentEmployee, letterData.hasDistanceEducation, letterData.hasCGPA]);
+  }, [letterData.clauseToggles, letterData.isGovernmentEmployee, letterData.hasDistanceEducation, letterData.hasCGPA, setLetterData]);
 
   const toggleSelection = (option: string) => {
     const current = letterData.selectionProcess;

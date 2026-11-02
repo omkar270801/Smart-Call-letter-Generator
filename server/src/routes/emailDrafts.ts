@@ -8,7 +8,7 @@ import nodemailer from 'nodemailer';
 import { randomUUID } from 'crypto';
 import { authMiddleware } from '../middleware/auth';
 import { deleteSender, decrypt, readSenders, saveSender, SenderInput, SenderStoreError } from './senderStore';
-import { appendEmailHistory, deleteAllEmailHistory, deleteEmailAttachment, deleteEmailHistoryEntry, EmailAttachmentInfo, EmailHistoryEntry, getEmailAttachmentForHistory, listEmailHistory, saveEmailAttachment } from '../lib/emailHistoryStore';
+import { appendEmailHistory, deleteAllEmailHistory, deleteEmailAttachments, deleteEmailHistoryEntry, EmailAttachmentInfo, EmailHistoryEntry, getEmailAttachmentForHistory, listEmailHistory, saveEmailAttachments } from '../lib/emailHistoryStore';
 
 const router = Router();
 router.use(authMiddleware);
@@ -100,10 +100,10 @@ interface RecipientInput {
   rowId?: string;
   name: string;
   email: string;
-  total: number;
+  total: number | null;
 }
 
-function validateRecipients(value: unknown): RecipientInput[] {
+function validateRecipients(value: unknown, requireTotal: boolean): RecipientInput[] {
   if (!Array.isArray(value) || value.length === 0 || value.length > 1000) throw new RequestError(400, 'Recipients must be a non-empty list of at most 1,000 rows.');
   return value.map((recipient) => {
     if (!recipient || typeof recipient !== 'object' || Array.isArray(recipient)) throw new RequestError(400, 'Recipient rows must be objects.');
@@ -112,7 +112,14 @@ function validateRecipients(value: unknown): RecipientInput[] {
     const email = row.email === undefined || row.email === null ? '' : row.email;
     if (typeof name !== 'string' || name.length > 200 || typeof email !== 'string' || email.length > 320) throw new RequestError(400, 'Recipient names or email addresses are invalid.');
     if (row.rowId !== undefined && (typeof row.rowId !== 'string' || row.rowId.length > 100)) throw new RequestError(400, 'Recipient row ID is invalid.');
-    return { rowId: row.rowId as string | undefined, name, email: email.trim(), total: parseTotal(row.total) };
+    const totalMissing = row.total === undefined || row.total === null || (typeof row.total === 'string' && row.total.trim() === '');
+    if (requireTotal && totalMissing) throw new RequestError(400, 'Each recipient must include a numeric total for this email template.');
+    return {
+      rowId: row.rowId as string | undefined,
+      name,
+      email: email.trim(),
+      total: totalMissing ? null : parseTotal(row.total),
+    };
   });
 }
 
@@ -121,7 +128,8 @@ function validateTemplate(value: unknown): string {
   return sanitizeHtml(value);
 }
 
-function renderRecipient(template: string, total: number): string {
+function renderRecipient(template: string, total: number | null): string {
+  if (total === null) return template;
   const amount = `₹${total.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}/-`;
   const replacement = `<strong>${escapeHtml(amount)}</strong>`;
   let html = template;
@@ -131,6 +139,18 @@ function renderRecipient(template: string, total: number): string {
 
 function validEmail(email: string): boolean {
   return /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email) && email.length <= 320;
+}
+
+function validateCc(value: unknown): string[] {
+  if (value === undefined || value === '') return [];
+  if (typeof value !== 'string' || value.length > 16_000) {
+    throw new RequestError(400, 'CC email addresses are invalid.');
+  }
+  const addresses = value.split(/[;,]/).map((address) => address.trim()).filter(Boolean);
+  if (addresses.length > 50 || addresses.some((address) => !validEmail(address))) {
+    throw new RequestError(400, 'Enter up to 50 valid CC email addresses, separated by commas or semicolons.');
+  }
+  return [...new Set(addresses.map((address) => address.toLowerCase()))];
 }
 
 function publicSender(sender: ReturnType<typeof readSenders>[number]) {
@@ -159,6 +179,10 @@ function uploadError(error: unknown, _req: Request, res: Response, next: NextFun
     res.status(400).json({ message: 'File size exceeds the 10 MB limit.' });
     return;
   }
+  if (multerError.code === 'LIMIT_FILE_COUNT') {
+    res.status(400).json({ message: 'You can attach up to 10 documents.' });
+    return;
+  }
   res.status(400).json({ message: 'Upload must be a supported document, Word, Excel, or CSV file.' });
 }
 
@@ -177,10 +201,10 @@ const upload = multer({
 
 const emailAttachmentUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: maxUploadBytes, files: 1, fields: 5, fieldSize: 2 * 1024 * 1024 },
+  limits: { fileSize: maxUploadBytes, files: 10, fields: 6, fieldSize: 2 * 1024 * 1024 },
   fileFilter: (_req, file, callback) => {
     const extension = path.extname(file.originalname).toLowerCase();
-    if (file.fieldname === 'attachment' && emailDocumentTypes[extension]) callback(null, true);
+    if (file.fieldname === 'attachments' && emailDocumentTypes[extension]) callback(null, true);
     else callback(new Error('Unsupported attachment type'));
   },
 });
@@ -221,7 +245,7 @@ router.post('/faculty', (req, res, next) => upload.single('file')(req, res, (err
 router.post('/preview', (req, res) => {
   try {
     const templateHtml = validateTemplate(req.body?.templateHtml);
-    const recipients = validateRecipients(req.body?.recipients);
+    const recipients = validateRecipients(req.body?.recipients, hasPlaceholder(templateHtml));
     return res.json({
       hasPlaceholder: hasPlaceholder(templateHtml),
       recipients: recipients.map((recipient) => ({ ...recipient, html: renderRecipient(templateHtml, recipient.total) })),
@@ -239,22 +263,39 @@ router.get('/senders', (_req, res) => {
   }
 });
 
-router.get('/history', async (_req, res) => {
+router.get('/history/:id/attachment', async (req, res) => {
+  if (!/^[\w-]{1,100}$/.test(req.params.id)) return res.status(400).json({ message: 'Email history ID is invalid.' });
+  try {
+    const attachment = await getEmailAttachmentForHistory(req.params.id);
+    if (!attachment) return res.status(404).json({ message: 'The attachment was not found.' });
+    res.setHeader('Content-Type', attachment.contentType);
+    res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(attachment.fileName)}`);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.send(Buffer.from(attachment.data));
+  } catch {
+    return res.status(500).json({ message: 'Could not read the email attachment.' });
+  }
+});
 
-  router.get('/history/:id/attachment', async (req, res) => {
-    if (!/^[\w-]{1,100}$/.test(req.params.id)) return res.status(400).json({ message: 'Email history ID is invalid.' });
-    try {
-      const attachment = await getEmailAttachmentForHistory(req.params.id);
-      if (!attachment) return res.status(404).json({ message: 'The attachment was not found.' });
-      res.setHeader('Content-Type', attachment.contentType);
-      res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(attachment.fileName)}`);
-      res.setHeader('Cache-Control', 'private, no-store');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      return res.send(Buffer.from(attachment.data));
-    } catch {
-      return res.status(500).json({ message: 'Could not read the email attachment.' });
-    }
-  });
+router.get('/history/:id/attachments/:attachmentId', async (req, res) => {
+  if (!/^[\w-]{1,100}$/.test(req.params.id) || !/^[\w-]{1,100}$/.test(req.params.attachmentId)) {
+    return res.status(400).json({ message: 'Email attachment ID is invalid.' });
+  }
+  try {
+    const attachment = await getEmailAttachmentForHistory(req.params.id, req.params.attachmentId);
+    if (!attachment) return res.status(404).json({ message: 'The attachment was not found.' });
+    res.setHeader('Content-Type', attachment.contentType);
+    res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(attachment.fileName)}`);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.send(Buffer.from(attachment.data));
+  } catch {
+    return res.status(500).json({ message: 'Could not read the email attachment.' });
+  }
+});
+
+router.get('/history', async (_req, res) => {
   try {
     await importLegacyHistory();
     return res.json(await listEmailHistory());
@@ -331,16 +372,17 @@ router.post('/senders/:id/verify', async (req, res) => {
   }
 });
 
-router.post('/send', (req, res, next) => emailAttachmentUpload.single('attachment')(req, res, (error) => uploadError(error, req, res, next)), async (req, res) => {
+router.post('/send', (req, res, next) => emailAttachmentUpload.array('attachments', 10)(req, res, (error) => uploadError(error, req, res, next)), async (req, res) => {
   try {
     const templateHtml = validateTemplate(req.body?.templateHtml);
-    if (!hasPlaceholder(templateHtml)) throw new RequestError(400, 'The template must include {{TOTAL}} or at least three underscores.');
+    const templateUsesTotal = hasPlaceholder(templateHtml);
     const subject = req.body?.subject;
     const senderId = req.body?.senderId;
     const kind = req.body?.kind === undefined ? 'faculty' : req.body.kind;
     if (typeof subject !== 'string' || !subject.trim() || subject.length > 200 || /[\r\n]/.test(subject)) throw new RequestError(400, 'A subject of at most 200 characters is required.');
     if (typeof senderId !== 'string' || !/^[\w-]{1,80}$/.test(senderId)) throw new RequestError(400, 'Select a valid sender account.');
     if (kind !== 'faculty' && kind !== 'test') throw new RequestError(400, 'Email type is invalid.');
+    const cc = validateCc(req.body?.cc);
     let recipientData = req.body?.recipients;
     if (typeof recipientData === 'string') {
       try {
@@ -349,18 +391,23 @@ router.post('/send', (req, res, next) => emailAttachmentUpload.single('attachmen
         throw new RequestError(400, 'Recipient data is invalid.');
       }
     }
-    const recipients = validateRecipients(recipientData);
+    const recipients = validateRecipients(recipientData, templateUsesTotal);
     const sender = readSenders().find((entry) => entry.id === senderId);
     if (!sender) throw new RequestError(404, 'Sender account was not found.');
-    const uploadedAttachment = req.file;
-    const attachmentFileName = uploadedAttachment ? path.basename(uploadedAttachment.originalname.replace(/\\/g, '/')) : '';
-    if (uploadedAttachment && (!attachmentFileName || /[\r\n]/.test(attachmentFileName))) throw new RequestError(400, 'Attachment filename is invalid.');
-    const attachment: EmailAttachmentInfo | undefined = uploadedAttachment ? {
-      id: randomUUID(),
-      fileName: attachmentFileName,
-      contentType: emailDocumentTypes[path.extname(attachmentFileName).toLowerCase()],
-      size: uploadedAttachment.size,
-    } : undefined;
+    const uploadedAttachments = (req.files || []) as Express.Multer.File[];
+    if (uploadedAttachments.reduce((total, file) => total + file.size, 0) > maxUploadBytes) {
+      throw new RequestError(400, 'The combined attachment size must not exceed 10 MB.');
+    }
+    const attachments: EmailAttachmentInfo[] = uploadedAttachments.map((file) => {
+      const fileName = path.basename(file.originalname.replace(/\\/g, '/'));
+      if (!fileName || /[\r\n]/.test(fileName)) throw new RequestError(400, 'Attachment filename is invalid.');
+      return {
+        id: randomUUID(),
+        fileName,
+        contentType: emailDocumentTypes[path.extname(fileName).toLowerCase()],
+        size: file.size,
+      };
+    });
     const results: Array<Record<string, unknown>> = [];
     const eligible = recipients.filter((recipient) => validEmail(recipient.email));
     for (const recipient of recipients) {
@@ -386,10 +433,15 @@ router.post('/send', (req, res, next) => emailAttachmentUpload.single('attachmen
           await transporter.sendMail({
             from: { name: sender.name, address: sender.user },
             to: recipient.email,
+            ...(cc.length ? { cc } : {}),
             subject: subject.trim(),
             html: renderRecipient(templateHtml, recipient.total),
-            ...(uploadedAttachment && attachment ? {
-              attachments: [{ filename: attachment.fileName, content: uploadedAttachment.buffer, contentType: attachment.contentType }],
+            ...(uploadedAttachments.length ? {
+              attachments: uploadedAttachments.map((file, attachmentIndex) => ({
+                filename: attachments[attachmentIndex].fileName,
+                content: file.buffer,
+                contentType: attachments[attachmentIndex].contentType,
+              })),
             } : {}),
           });
           results.push({ ...recipient, status: 'sent', message: 'Email sent.' });
@@ -405,7 +457,7 @@ router.post('/send', (req, res, next) => emailAttachmentUpload.single('attachmen
       id: randomUUID(),
       name: typeof result.name === 'string' ? result.name : '',
       email: typeof result.email === 'string' ? result.email : '',
-      total: Number(result.total),
+      total: typeof result.total === 'number' ? result.total : null,
       subject: subject.trim(),
       senderName: sender.name,
       senderEmail: sender.user,
@@ -413,17 +465,18 @@ router.post('/send', (req, res, next) => emailAttachmentUpload.single('attachmen
       message: typeof result.message === 'string' ? result.message : '',
       kind,
       sentAt,
-      ...(attachment ? { attachment } : {}),
+      ...(attachments.length ? { attachments } : {}),
     }));
     let historyWarning: string | undefined;
     try {
       await importLegacyHistory();
-      if (attachment && uploadedAttachment) {
-        await saveEmailAttachment({ ...attachment, data: uploadedAttachment.buffer });
-      }
+      await saveEmailAttachments(attachments.map((attachment, index) => ({
+        ...attachment,
+        data: uploadedAttachments[index].buffer,
+      })));
       await appendEmailHistory(historyEntries);
     } catch {
-      if (attachment) await deleteEmailAttachment(attachment.id).catch(() => undefined);
+      await deleteEmailAttachments(attachments.map((attachment) => attachment.id)).catch(() => undefined);
       historyWarning = 'Emails were processed, but their history could not be saved.';
     }
     return res.json({ results, historyWarning });

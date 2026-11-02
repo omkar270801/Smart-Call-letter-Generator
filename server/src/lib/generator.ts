@@ -1,11 +1,15 @@
 import fs from 'fs';
 import path from 'path';
+import os from 'os';
+import { randomUUID } from 'crypto';
 import PizZip from 'pizzip';
 import Docxtemplater from 'docxtemplater';
 import puppeteer from 'puppeteer';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { prisma } from './prisma';
+import { resolveTemplatePath } from './templatePath';
+import type { Candidate } from '@prisma/client';
 const execFileAsync = promisify(execFile);
 
 const possibleChromePaths = [
@@ -115,23 +119,86 @@ function buildPlaceholderValues(values: Record<string, string>): Record<string, 
 function restoreDocxTableGrids(docxBuffer: Buffer, html: string): string {
   try {
     const documentXml = new PizZip(docxBuffer).file('word/document.xml')?.asText() || '';
-    const tableGrids = [...documentXml.matchAll(/<w:tblGrid>([\s\S]*?)<\/w:tblGrid>/g)].map((match) =>
-      [...match[1].matchAll(/<w:gridCol\s+w:w="(\d+)"\s*\/?\s*>/g)].map((column) => Number(column[1]))
-    );
+    const tables = [...documentXml.matchAll(/<w:tbl\b[\s\S]*?<\/w:tbl>/g)].map((tableMatch) => {
+      const tableXml = tableMatch[0];
+      const tableWidth = Number(tableXml.match(/<w:tblW\b[^>]*\bw:w="(\d+)"/)?.[1] || 0);
+      const gridXml = tableXml.match(/<w:tblGrid>([\s\S]*?)<\/w:tblGrid>/)?.[1] || '';
+      const columns = [...gridXml.matchAll(/<w:gridCol\s+w:w="(\d+)"\s*\/?\s*>/g)].map((column) => Number(column[1]));
+      const isCallLetterDetails = columns.length === 4 && /Application No\./i.test(tableXml) && /passport size photograph/i.test(tableXml);
+      const rowHeights = [...tableXml.matchAll(/<w:tr\b[\s\S]*?<\/w:tr>/g)].map((rowMatch) => {
+        const height = rowMatch[0].match(/<w:trHeight\b[^>]*\bw:val="(\d+)"/);
+        return height ? Number(height[1]) : undefined;
+      });
+      return { tableWidth, columns, isCallLetterDetails, rowHeights };
+    });
     let tableIndex = 0;
-    return html.replace(/<table(\s[^>]*)?>/g, (tableTag) => {
-      const grid = tableGrids[tableIndex++] || [];
+    return html.replace(/<table(\s[^>]*)?>([\s\S]*?)<\/table>/g, (_tableMatch, attributes = '', tableBody = '') => {
+      const { tableWidth = 0, columns: grid = [], isCallLetterDetails = false, rowHeights = [] } = tables[tableIndex++] || {};
       const total = grid.reduce((sum, width) => sum + width, 0);
-      if (!total) return tableTag;
+      if (!total) return `<table${attributes}>${tableBody}</table>`;
       const columns = grid
-        .map((width) => `<col style="width:${((width / total) * 100).toFixed(4)}%">`)
+        .map((width) => `<col style="width:${(width * 25.4 / 1440).toFixed(3)}mm">`)
         .join('');
-      return `${tableTag}<colgroup>${columns}</colgroup>`;
+      const fixedWidth = tableWidth > 0 ? tableWidth : total;
+      const style = `width:${(fixedWidth * 25.4 / 1440).toFixed(3)}mm;table-layout:fixed`;
+      const className = isCallLetterDetails ? 'call-letter-details-table' : '';
+      let rowIndex = 0;
+      const bodyWithRowHeights = tableBody.replace(/<tr(\s[^>]*)?>/g, (rowTag: string) => {
+        const height = rowHeights[rowIndex++];
+        if (!height) return rowTag;
+        const heightStyle = `height:${(height * 25.4 / 1440).toFixed(3)}mm`;
+        if (/\sstyle="[^"]*"/.test(rowTag)) {
+          return rowTag.replace(/\sstyle="([^"]*)"/, (_match, style) => ` style="${style};${heightStyle}"`);
+        }
+        return rowTag.replace(/>$/, ` style="${heightStyle}">`);
+      });
+      let tableAttributes = attributes || '';
+      if (className) {
+        if (/\sclass="[^"]*"/.test(tableAttributes)) {
+          tableAttributes = tableAttributes.replace(/\sclass="([^"]*)"/, (_match: string, existing: string) => ` class="${existing} ${className}"`);
+        } else {
+          tableAttributes += ` class="${className}"`;
+        }
+      }
+      if (/\sstyle="[^"]*"/.test(tableAttributes)) {
+        tableAttributes = tableAttributes.replace(/\sstyle="([^"]*)"/, (_match: string, existing: string) => ` style="${existing};${style}"`);
+      } else {
+        tableAttributes += ` style="${style}"`;
+      }
+      return `<table${tableAttributes}><colgroup>${columns}</colgroup>${bodyWithRowHeights}</table>`;
     });
   } catch (error) {
     console.warn('Could not restore DOCX table column widths:', (error as Error).message);
     return html;
   }
+}
+
+function getDocxPageCss(docxBuffer: Buffer): { size: string; margin: string } {
+  const documentXml = new PizZip(docxBuffer).file('word/document.xml')?.asText() || '';
+  const section = documentXml.match(/<w:sectPr\b[\s\S]*?<\/w:sectPr>/)?.[0] || '';
+  const pageSize = section.match(/<w:pgSz\b([^>]*)\/?\s*>/)?.[1] || '';
+  const pageMargins = section.match(/<w:pgMar\b([^>]*)\/?\s*>/)?.[1] || '';
+  const attr = (source: string, name: string): number | undefined => {
+    const value = source.match(new RegExp(`(?:^|\\s)w:${name}="(\\d+)"`))?.[1];
+    return value ? Number(value) : undefined;
+  };
+  const twipsToMm = (twips: number) => `${(twips * 25.4 / 1440).toFixed(2)}mm`;
+  const width = attr(pageSize, 'w');
+  const height = attr(pageSize, 'h');
+  const orientation = pageSize.match(/(?:^|\s)w:orient="([^"]+)"/)?.[1];
+  const size = width && height
+    ? orientation === 'landscape' && width < height
+      ? `${twipsToMm(height)} ${twipsToMm(width)}`
+      : `${twipsToMm(width)} ${twipsToMm(height)}`
+    : 'A4';
+  const top = attr(pageMargins, 'top');
+  const right = attr(pageMargins, 'right');
+  const bottom = attr(pageMargins, 'bottom');
+  const left = attr(pageMargins, 'left');
+  const margin = top !== undefined && right !== undefined && bottom !== undefined && left !== undefined
+    ? `${twipsToMm(top)} ${twipsToMm(right)} ${twipsToMm(bottom)} ${twipsToMm(left)}`
+    : '25.4mm 20.8mm 25.4mm 30mm';
+  return { size, margin };
 }
 
 export async function convertDocxToPdf(docxPath: string, pdfPath: string): Promise<void> {
@@ -146,7 +213,7 @@ export async function convertDocxToPdf(docxPath: string, pdfPath: string): Promi
       '$word = $null',
       '$document = $null',
       'try {',
-      "  try { $word = [Runtime.InteropServices.Marshal]::GetActiveObject('Word.Application') } catch { $word = New-Object -ComObject Word.Application }",
+      '  $word = New-Object -ComObject Word.Application',
       '  $word.Visible = $false',
       '  $word.DisplayAlerts = 0',
       `  $document = $word.Documents.Open(${psString(docxPath)}, $false, $true, $false)`,
@@ -162,9 +229,10 @@ export async function convertDocxToPdf(docxPath: string, pdfPath: string): Promi
         timeout: 120000,
         maxBuffer: 1024 * 1024,
       });
-      if (fs.existsSync(pdfPath)) return;
+      if (fs.existsSync(pdfPath) && fs.statSync(pdfPath).size > 0) return;
       throw new Error('Microsoft Word did not create a PDF file.');
     } catch (error) {
+      try { fs.unlinkSync(pdfPath); } catch {}
       console.warn('Microsoft Word PDF export failed; using table-layout compatibility fallback:', (error as Error).message);
     }
   }
@@ -172,12 +240,9 @@ export async function convertDocxToPdf(docxPath: string, pdfPath: string): Promi
   const docxBuffer = fs.readFileSync(docxPath);
   const { value: mammothHtml } = await getMammoth().convertToHtml({ buffer: docxBuffer });
   const htmlContent = restoreDocxTableGrids(docxBuffer, mammothHtml);
+  const pageCss = getDocxPageCss(docxBuffer);
 
-  const styledHtmlContent = htmlContent.replace(
-    /\bIIMM-[A-Z0-9]+-[A-Z0-9]+-\d{5}\b/g,
-    (match) =>
-      `<span style="display:inline-block; margin-left:110px; white-space:nowrap;">${match}</span>`
-  );  const htmlDoc = `
+  const htmlDoc = `
 <!doctype html>
 <html>
 <head>
@@ -186,8 +251,8 @@ export async function convertDocxToPdf(docxPath: string, pdfPath: string): Promi
 <style>
 
 @page {
-  size: A4;
-  margin: 25.4mm 20.8mm 25.4mm 30mm;
+  size: ${pageCss.size};
+  margin: ${pageCss.margin};
 }
 
 html,
@@ -217,6 +282,19 @@ th {
   padding: 8px;
   vertical-align: middle;
   overflow-wrap: break-word;
+}
+
+.call-letter-details-table td:nth-child(3) {
+  border: 0;
+  padding: 0;
+}
+
+.call-letter-details-table td {
+  padding: 0.26mm;
+}
+
+.call-letter-details-table td p {
+  margin: 0;
 }
 
 /* ONLY Application Number */
@@ -254,7 +332,7 @@ ol {
 </head>
 
 <body>
-${styledHtmlContent}
+${htmlContent}
 </body>
 </html>
 `;
@@ -275,8 +353,6 @@ ${styledHtmlContent}
     await page.emulateMediaType('print');
     await page.pdf({
       path: pdfPath,
-      format: 'A4',
-      margin: { top: '25.4mm', right: '20.8mm', bottom: '25.4mm', left: '30mm' },
       printBackground: true,
       preferCSSPageSize: true,
     });
@@ -285,176 +361,90 @@ ${styledHtmlContent}
   }
 }
 
-export async function generateLettersByApplications(applicationNumbers: string[], templateId: string, userId: string) {  console.log("======================================");
-console.log("generateLettersByApplications CALLED");
-console.log("Total applicationNumbers:", applicationNumbers.length);
-console.log("Application numbers:", applicationNumbers);
-console.log("======================================");
-  const uniqueApplicationNumbers = [...new Set(
-    applicationNumbers.map((applicationNumber) => String(applicationNumber || '').trim()).filter(Boolean)
-  )];
-  if (uniqueApplicationNumbers.length === 0) return [];
-  const generatedDocumentDir = path.join(__dirname, '../../uploads/generated');
-  if (!fs.existsSync(generatedDocumentDir)) fs.mkdirSync(generatedDocumentDir, { recursive: true });
-
+async function renderCandidateDocx(candidate: Candidate, templateId: string, userId: string): Promise<Buffer> {
   const savedTemplate = await prisma.recruitmentTemplate.findFirst({ where: { id: templateId, createdBy: userId } });
   if (!savedTemplate) throw new Error('Template not found');
   if (savedTemplate.type !== 'WORD' || !savedTemplate.documentPath) throw new Error('Select a saved Word template to generate call letters.');
 
- const sourcePath = path.join(
-  __dirname,
-  '../..',
-  savedTemplate.documentPath.replace(/^[/\\]+/, '')
-);
-  if (!fs.existsSync(sourcePath)) throw new Error('Selected template file unavailable');
+  const sourcePath = resolveTemplatePath(savedTemplate.documentPath);
+  if (!sourcePath || !fs.existsSync(sourcePath)) throw new Error('Selected template file unavailable');
 
   const templateData = (savedTemplate.templateData || {}) as Record<string, any>;
   const fieldMapping = (savedTemplate.fieldMapping || {}) as Record<string, string>;
-
-  const created: any[] = [];
-  for (const appNoRaw of uniqueApplicationNumbers) {
-    const appNo = String(appNoRaw || '').trim();
-    if (!appNo) continue;
-   const candidate = await prisma.candidate.findUnique({
-  where: {
-    applicationNumber: appNo,
-  },
-});
-
-if (!candidate) {
-  console.log(
-    `Candidate NOT FOUND: ${appNo}`
-  );
-  continue;
+  const candidateValues: Record<string, any> = {
+    candidateName: String(candidate.name || '').trim(),
+    name: String(candidate.name || '').trim(),
+    applicationNumber: String(candidate.applicationNumber || '').trim(),
+    position: String(candidate.position || '').trim(),
+    email: String(candidate.email || '').trim(),
+    mobile: String(candidate.mobile || '').trim(),
+    mobileNumber: String(candidate.mobile || '').trim(),
+    candidateType: String(candidate.candidateType || 'experienced'),
+    isGovernmentEmployee: Boolean(candidate.isGovernmentEmployee),
+    hasDistanceEducation: Boolean(candidate.hasDistanceEducation),
+    hasCGPA: Boolean(candidate.hasCGPA),
+  };
+  const sourceValues = { ...templateData, ...candidateValues };
+  const rawValues: Record<string, string> = {
+    ...Object.fromEntries(Object.entries(fieldMapping).map(([placeholder, source]) => [placeholder, renderString(sourceValues[source])])),
+    ...Object.fromEntries(Object.entries(candidateValues).map(([key, value]) => [key, renderString(value)])),
+  };
+  const doc = new Docxtemplater(new PizZip(fs.readFileSync(sourcePath)), {
+    paragraphLoop: true,
+    linebreaks: true,
+    delimiters: { start: '{{', end: '}}' },
+    nullGetter: () => '',
+  });
+  doc.render(buildPlaceholderValues(rawValues));
+  return doc.getZip().generate({ type: 'nodebuffer', compression: 'DEFLATE' });
 }
 
-console.log(
-  `Generating letter: ${candidate.applicationNumber} - ${candidate.name}`
-);
+export async function generateCandidatePdfBuffer(applicationNumber: string, userId: string): Promise<Buffer> {
+  const candidate = await prisma.candidate.findUnique({ where: { applicationNumber } }) as
+    (Candidate & { callLetterGenerated: boolean; callLetterTemplateId: string | null }) | null;
+  if (!candidate?.callLetterGenerated || !candidate.callLetterTemplateId) throw new Error('Generate the call letter from the Candidate Database first.');
 
-    const existing = await prisma.callLetter.findFirst({ where: { applicationNumber: appNo, createdBy: userId } });
-
-    const candidateValues: Record<string, any> = {
-      candidateName: String(candidate.name || '').trim(),
-      name: String(candidate.name || '').trim(),
-      applicationNumber: String(candidate.applicationNumber || '').trim(),
-      position: String(candidate.position || '').trim(),
-      email: String(candidate.email || '').trim(),
-      mobile: String(candidate.mobile || '').trim(),
-      mobileNumber: String(candidate.mobile || '').trim(),
-      candidateType: String(candidate.candidateType || 'experienced'),
-      isGovernmentEmployee: Boolean(candidate.isGovernmentEmployee),
-      hasDistanceEducation: Boolean(candidate.hasDistanceEducation),
-      hasCGPA: Boolean(candidate.hasCGPA),
-    };
-
-    const sourceValues = { ...templateData, ...candidateValues };
-
-    const rawValues: Record<string, string> = {
-      ...Object.fromEntries(
-        Object.entries(fieldMapping).map(([placeholder, source]) => [
-          placeholder,
-          renderString(sourceValues[source]),
-        ])
-      ),
-
-      // Always use actual candidate database values
-      candidateName: renderString(candidateValues.candidateName),
-      name: renderString(candidateValues.name),
-      applicationNumber: renderString(candidateValues.applicationNumber),
-      position: renderString(candidateValues.position),
-      email: renderString(candidateValues.email),
-      mobile: renderString(candidateValues.mobile),
-      mobileNumber: renderString(candidateValues.mobileNumber),
-      candidateType: renderString(candidateValues.candidateType),
-      isGovernmentEmployee: renderString(candidateValues.isGovernmentEmployee),
-      hasDistanceEducation: renderString(candidateValues.hasDistanceEducation),
-      hasCGPA: renderString(candidateValues.hasCGPA),
-    };
-
-    const values = buildPlaceholderValues(rawValues);
-
-    const zip = new PizZip(fs.readFileSync(sourcePath));
-    const doc = new Docxtemplater(zip, { paragraphLoop: true, linebreaks: true, delimiters: { start: '{{', end: '}}' }, nullGetter: () => '' });
-    doc.render(values);
-    const docxFilename = `${Date.now()}-${candidate.applicationNumber.replace(/[^a-zA-Z0-9._-]/g, '_')}.docx`;
-    const generatedDocxPath = path.join(generatedDocumentDir, docxFilename);
-    fs.writeFileSync(generatedDocxPath, doc.getZip().generate({ type: 'nodebuffer', compression: 'DEFLATE' }));
-
-    const pdffilename = `${Date.now()}-${candidate.applicationNumber.replace(/[^a-zA-Z0-9._-]/g, '_')}.pdf`;
-    const generatedPdfPath = path.join(generatedDocumentDir, pdffilename);
-    try { await convertDocxToPdf(generatedDocxPath, generatedPdfPath); } catch (e) { console.warn('PDF conversion failed for', candidate.applicationNumber, e); }
-
-    const tplStr = (key: string, fallback = ''): string => {
-      const v = templateData?.[key];
-      return typeof v === 'string' && v.length > 0 ? v : fallback;
-    };
-    const tplArr = (key: string): string[] => {
-      const v = templateData?.[key];
-      return Array.isArray(v) ? v.map((x) => String(x ?? '')) : [];
-    };
-    const tplObj = (key: string, def: any = {}): any => {
-      const v = templateData?.[key];
-      return v && typeof v === 'object' && !Array.isArray(v) ? v : def;
-    };
-
-    const resolvedCandidateType = (String(candidate.candidateType || 'experienced').toLowerCase() === 'fresher') ? 'fresher' : 'experienced';
-
-    const baseData: any = {
-      applicationNumber: String(candidate.applicationNumber || '').trim(),
-      candidateName: String(candidate.name || '').trim(),
-      position: String(candidate.position || '').trim(),
-      advertisementNumber: tplStr('advertisementNumber'),
-      advertisementDate: tplStr('advertisementDate'),
-      invitationDate: tplStr('invitationDate'),
-      invitationDay: tplStr('invitationDay'),
-      reportingTime: tplStr('reportingTime'),
-      venue: tplStr('venue'),
-      reportingLocation: tplStr('reportingLocation'),
-      officerName: tplStr('officerName', ''),
-      officerDesignation: tplStr('officerDesignation', 'Senior Executive Officer (Admin & HR)'),
-      attendanceDeadline: tplStr('attendanceDeadline', ''),
-      email: String(candidate.email || '').trim(),
-      mobileNumber: String(candidate.mobile || '').trim(),
-      photoUrl: typeof templateData?.photoUrl === 'string' ? templateData.photoUrl : null,
-      selectionProcess: tplArr('selectionProcess'),
-      requiredDocuments: tplArr('requiredDocuments'),
-      customDocuments: tplArr('customDocuments'),
-      clauseToggles: tplObj('clauseToggles', {}),
-      paragraphOverrides: tplObj('paragraphOverrides', {}),
-      isGovernmentEmployee: Boolean(candidate.isGovernmentEmployee),
-      hasDistanceEducation: Boolean(candidate.hasDistanceEducation),
-      hasCGPA: Boolean(candidate.hasCGPA),
-      candidateType: resolvedCandidateType,
-      status: 'generated',
-      qrCode: typeof templateData?.qrCode === 'string' ? templateData.qrCode : null,
-      digitalSignature: typeof templateData?.digitalSignature === 'string' ? templateData.digitalSignature : null,
-      templateSnapshot: {
-        id: savedTemplate.id,
-        name: savedTemplate.name,
-        type: savedTemplate.type,
-        documentPath: savedTemplate.documentPath,
-        fieldMapping: savedTemplate.fieldMapping,
-        templateData: savedTemplate.templateData,
-      },
-      generatedDocxPath: `/uploads/generated/${docxFilename}`,
-      generatedPdfPath: fs.existsSync(generatedPdfPath) ? `/uploads/generated/${pdffilename}` : null,
-      templateId: savedTemplate.id,
-      candidateId: candidate.id,
-      createdBy: userId
-    };
-
-    if (existing) {
-      const { createdBy: _createdBy, ...updateData } = baseData;
-      const updated = await prisma.callLetter.update({ where: { id: existing.id }, data: updateData as any });
-      created.push(updated);
-    } else {
-      const letter = await prisma.callLetter.create({ data: baseData as any });
-      created.push(letter);
-    }
+  const docxBuffer = await renderCandidateDocx(candidate, candidate.callLetterTemplateId, userId);
+  const tempDir = path.join(os.tmpdir(), 'call-letter-generator');
+  fs.mkdirSync(tempDir, { recursive: true });
+  const tempId = randomUUID();
+  const tempDocxPath = path.join(tempDir, `${tempId}.docx`);
+  const tempPdfPath = path.join(tempDir, `${tempId}.pdf`);
+  try {
+    fs.writeFileSync(tempDocxPath, docxBuffer);
+    await convertDocxToPdf(tempDocxPath, tempPdfPath);
+    return fs.readFileSync(tempPdfPath);
+  } finally {
+    try { fs.unlinkSync(tempDocxPath); } catch {}
+    try { fs.unlinkSync(tempPdfPath); } catch {}
   }
+}
 
-  return created;
+export async function generateLettersByApplications(applicationNumbers: string[], templateId: string, userId: string) {
+  const uniqueApplicationNumbers = [...new Set(
+    applicationNumbers.map((applicationNumber) => String(applicationNumber || '').trim()).filter(Boolean)
+  )];
+  if (uniqueApplicationNumbers.length === 0) return { count: 0, applicationNumbers: [] as string[] };
+
+  const savedTemplate = await prisma.recruitmentTemplate.findFirst({ where: { id: templateId, createdBy: userId } });
+  if (!savedTemplate) throw new Error('Template not found');
+  if (savedTemplate.type !== 'WORD' || !savedTemplate.documentPath) throw new Error('Select a saved Word template to generate call letters.');
+  const sourcePath = resolveTemplatePath(savedTemplate.documentPath);
+  if (!sourcePath || !fs.existsSync(sourcePath)) throw new Error('Selected template file unavailable');
+
+  const candidates = await prisma.candidate.findMany({
+    where: { applicationNumber: { in: uniqueApplicationNumbers } },
+  });
+  if (candidates.length) {
+    for (const candidate of candidates) {
+      await renderCandidateDocx(candidate, savedTemplate.id, userId);
+    }
+    await prisma.candidate.updateMany({
+      where: { id: { in: candidates.map((candidate) => candidate.id) } },
+      data: { callLetterGenerated: true, callLetterTemplateId: savedTemplate.id, emailSent: false },
+    });
+  }
+  return { count: candidates.length, applicationNumbers: candidates.map((candidate) => candidate.applicationNumber) };
 }
 
 export default generateLettersByApplications;

@@ -8,6 +8,16 @@ interface InlineDocxPreviewProps {
   templateData: Record<string, unknown>;
 }
 
+function cssLengthToPixels(value: string): number {
+  const amount = Number.parseFloat(value);
+  if (!Number.isFinite(amount)) return 0;
+  if (value.endsWith('pt')) return amount * 96 / 72;
+  if (value.endsWith('in')) return amount * 96;
+  if (value.endsWith('mm')) return amount * 96 / 25.4;
+  if (value.endsWith('cm')) return amount * 96 / 2.54;
+  return amount;
+}
+
 export function InlineDocxPreview({ documentUrl, fieldMapping, templateData }: InlineDocxPreviewProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [loading, setLoading] = useState(false);
@@ -34,6 +44,54 @@ export function InlineDocxPreview({ documentUrl, fieldMapping, templateData }: I
           ignoreWidth: false,
           ignoreHeight: false,
         });
+        const pageSections = container.querySelectorAll<HTMLElement>('section.docx-preview-inline');
+        pageSections.forEach((section) => {
+          const sectionTop = section.getBoundingClientRect().top;
+          const anchors = [...section.querySelectorAll<SVGSVGElement>('svg')]
+            .filter((shape) => shape.querySelector('foreignObject'))
+            .flatMap((shape) => {
+              let paragraph = shape.parentElement;
+              while (paragraph && paragraph !== section && paragraph.tagName !== 'P') {
+                paragraph = paragraph.parentElement;
+              }
+              if (!paragraph || paragraph === section) return [];
+
+              const style = shape.style;
+              const paragraphTop = paragraph.getBoundingClientRect().top;
+              const marginTop = cssLengthToPixels(style.marginTop);
+              const height = shape.getBoundingClientRect().height || cssLengthToPixels(style.height);
+              return [{
+                shape,
+                paragraph,
+                left: style.marginLeft || '0px',
+                top: paragraphTop - sectionTop + marginTop,
+                reservedHeight: marginTop + height,
+              }];
+            });
+
+          const paragraphHeights = new Map<HTMLElement, number>();
+          anchors.forEach(({ paragraph, reservedHeight }) => {
+            paragraphHeights.set(paragraph, Math.max(paragraphHeights.get(paragraph) || 0, reservedHeight));
+          });
+          paragraphHeights.forEach((height, paragraph) => {
+            paragraph.style.minHeight = `${height}px`;
+          });
+
+          anchors.forEach(({ shape, left, top }) => {
+            section.appendChild(shape);
+            shape.style.setProperty('position', 'absolute', 'important');
+            shape.style.setProperty('display', 'block');
+            shape.style.setProperty('left', left, 'important');
+            shape.style.setProperty('top', `${top}px`, 'important');
+            shape.style.setProperty('margin', '0', 'important');
+            shape.style.setProperty('z-index', '2', 'important');
+          });
+        });
+        container.querySelectorAll<HTMLTableElement>('table').forEach((table) => {
+          table.style.setProperty('float', 'none', 'important');
+          table.style.setProperty('position', 'static', 'important');
+          table.style.setProperty('clear', 'both');
+        });
       } catch (e: unknown) {
         if (cancelled) return;
         const err = e as { response?: { data?: Blob | { message?: string } }; message?: string };
@@ -58,7 +116,7 @@ export function InlineDocxPreview({ documentUrl, fieldMapping, templateData }: I
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [documentUrl, mappingKey, dataKey]);
+  }, [documentUrl, mappingKey, dataKey, fieldMapping, templateData]);
 
   return (
     <div className="relative bg-white shadow min-h-[600px] w-full overflow-auto">

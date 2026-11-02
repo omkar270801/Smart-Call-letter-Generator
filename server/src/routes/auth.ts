@@ -1,15 +1,16 @@
+import '../lib/env';
 import { Router, Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import { randomInt, randomUUID } from 'crypto';
+import fs from 'fs';
 import jwt, { SignOptions } from 'jsonwebtoken';
 import { AuthRequest, authMiddleware } from '../middleware/auth';
 import { prisma } from '../lib/prisma';
+import { resolveTemplatePath } from '../lib/templatePath';
 
 const router = Router();
-const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'admin@iimmumbai.ac.in';
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'admin123';
-const ADMIN_USER_ID = 'admin-fallback';
-const JWT_SECRET: string = process.env.JWT_SECRET || 'secret';
+const ADMIN_EMAIL = process.env.ADMIN_EMAIL?.trim().toLowerCase() || '';
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '7d';
 const CAPTCHA_TTL_MS = 5 * 60 * 1000;
 
@@ -51,7 +52,7 @@ router.get('/captcha', (req: Request, res: Response) => {
 
 router.post('/login', async (req: Request, res: Response) => {
   try {
-    const { email, password, captchaId, captchaCode } = req.body;
+    const { captchaId, captchaCode } = req.body || {};
     removeExpiredCaptchas(typeof captchaId === 'string' ? captchaId : undefined);
 
     const captcha = typeof captchaId === 'string' ? captchaStore.get(captchaId) : undefined;
@@ -67,13 +68,22 @@ router.post('/login', async (req: Request, res: Response) => {
     }
     captchaStore.delete(captchaId);
 
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
     if (!email || !password) {
       return res.status(400).json({ message: 'Email and password are required' });
     }
+    if (Buffer.byteLength(password, 'utf8') > 72) {
+      return res.status(400).json({ message: 'Password must be 72 bytes or fewer.' });
+    }
 
-    let user = await prisma.user.findUnique({ where: { email } });
+    const isConfiguredAdminLogin =
+      Boolean(ADMIN_EMAIL && ADMIN_PASSWORD) &&
+      email === ADMIN_EMAIL &&
+      password === ADMIN_PASSWORD;
+    let user: Awaited<ReturnType<typeof prisma.user.findFirst>> = null;
 
-    if (!user && email === ADMIN_EMAIL && password === ADMIN_PASSWORD) {
+    if (isConfiguredAdminLogin) {
       const hashedPassword = await bcrypt.hash(ADMIN_PASSWORD, 10);
       user = await prisma.user.upsert({
         where: { email: ADMIN_EMAIL },
@@ -89,23 +99,23 @@ router.post('/login', async (req: Request, res: Response) => {
           role: 'admin',
         },
       });
+    } else {
+      user = await prisma.user.findFirst({
+        where: { email: { equals: email, mode: 'insensitive' } },
+      });
     }
 
     if (!user) {
       return res.status(401).json({ message: 'Invalid credentials' });
     }
 
-    let isMatch = false;
-
-    if (user && typeof user.password === 'string') {
-      isMatch = await bcrypt.compare(password, user.password);
-    }
-
-    if (!isMatch) {
+    if (!isConfiguredAdminLogin && !(await bcrypt.compare(password, user.password))) {
       return res.status(401).json({ message: 'Invalid credentials' });
     }
 
-    const token = jwt.sign({ userId: user.id }, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN as any });
+    const jwtSecret = process.env.JWT_SECRET;
+    if (!jwtSecret) return res.status(503).json({ message: 'Authentication is not configured. Set JWT_SECRET and restart the server.' });
+    const token = jwt.sign({ userId: user.id }, jwtSecret, { expiresIn: JWT_EXPIRES_IN as any });
 
     res.json({
       token,
@@ -146,13 +156,14 @@ router.get('/database-summary', authMiddleware, async (req: AuthRequest, res: Re
       return res.status(403).json({ message: 'Only an administrator can scan the database.' });
     }
 
-    const [candidates, callLetters, templates] = await prisma.$transaction([
+    const [candidates, legacyCallLetters, generatedCandidates, templates] = await prisma.$transaction([
       prisma.candidate.count(),
       prisma.callLetter.count(),
+      prisma.candidate.count({ where: { callLetterGenerated: true } }),
       prisma.recruitmentTemplate.count(),
     ]);
 
-    res.json({ candidates, callLetters, templates });
+    res.json({ candidates, callLetters: legacyCallLetters + generatedCandidates, templates });
   } catch (error) {
     res.status(500).json({ message: 'Failed to scan database data.', error: (error as Error).message });
   }
@@ -166,16 +177,62 @@ router.delete('/cleanup-database', authMiddleware, async (req: AuthRequest, res:
       return res.status(403).json({ message: 'Only an administrator can clear the database.' });
     }
 
-    const { candidates = false, callLetters = false, templates = false } = req.body || {};
+    const input = req.body || {};
+    for (const key of ['candidates', 'callLetters', 'templates'] as const) {
+      if (input[key] !== undefined && typeof input[key] !== 'boolean') {
+        return res.status(400).json({ message: 'Cleanup selections must be true or false.' });
+      }
+    }
+    const { candidates = false, callLetters = false, templates = false } = input;
     if (!candidates && !callLetters && !templates) {
       return res.status(400).json({ message: 'Choose at least one type of data to delete.' });
     }
 
-    const deleted = await prisma.$transaction(async (tx) => ({
-      candidates: candidates ? (await tx.candidate.deleteMany()).count : 0,
-      callLetters: callLetters ? (await tx.callLetter.deleteMany()).count : 0,
-      templates: templates ? (await tx.recruitmentTemplate.deleteMany()).count : 0,
-    }));
+    const templateDocumentPaths = templates
+      ? [...new Set((await prisma.recruitmentTemplate.findMany({ select: { documentPath: true } }))
+        .map((template) => template.documentPath)
+        .filter((documentPath): documentPath is string => Boolean(documentPath)))]
+      : [];
+
+    const deleted = await prisma.$transaction(async (tx) => {
+      const generatedCandidateCount = (callLetters || candidates || templates)
+        ? await tx.candidate.count({ where: { callLetterGenerated: true } })
+        : 0;
+      const legacyCallLetterCount = callLetters
+        ? await tx.callLetter.count()
+        : 0;
+      const templateCandidateCount = templates && !callLetters && !candidates
+        ? await tx.candidate.count({ where: { callLetterTemplateId: { not: null } } })
+        : 0;
+      const deletedCandidates = candidates ? (await tx.candidate.deleteMany()).count : 0;
+      if (callLetters) {
+        await tx.candidate.updateMany({
+          where: { callLetterGenerated: true },
+          data: { callLetterGenerated: false, callLetterTemplateId: null, emailSent: false },
+        });
+      } else if (templates) {
+        await tx.candidate.updateMany({
+          where: { callLetterTemplateId: { not: null } },
+          data: { callLetterGenerated: false, callLetterTemplateId: null, emailSent: false },
+        });
+      }
+      const deletedLegacyCallLetters = callLetters ? (await tx.callLetter.deleteMany()).count : 0;
+      const deletedTemplates = templates ? (await tx.recruitmentTemplate.deleteMany()).count : 0;
+      return {
+        candidates: deletedCandidates,
+        callLetters: generatedCandidateCount + templateCandidateCount + Math.max(legacyCallLetterCount, deletedLegacyCallLetters),
+        templates: deletedTemplates,
+      };
+    });
+
+    for (const documentPath of templateDocumentPaths) {
+      const filePath = resolveTemplatePath(documentPath);
+      if (!filePath) continue;
+      const stillReferenced = await prisma.recruitmentTemplate.count({ where: { documentPath } });
+      if (!stillReferenced) {
+        try { fs.rmSync(filePath, { force: true }); } catch (error) { console.warn('Could not remove unused Word template file:', (error as Error).message); }
+      }
+    }
 
     res.json({
       message: 'Selected database data cleared successfully.',

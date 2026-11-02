@@ -77,15 +77,18 @@ export interface RecruitmentTemplate {
 }
 
 export interface Candidate {
+  id: string;
   _id?: string;
   applicationNumber: string;
   name: string;
-  email: string;
-  mobile: string;
-  position: string;
+  email: string | null;
+  mobile: string | null;
+  position: string | null;
   isGovernmentEmployee: boolean;
   hasDistanceEducation: boolean;
   hasCGPA: boolean;
   candidateType: CandidateType;
   emailSent?: boolean;
+  callLetterGenerated?: boolean;
+  callLetterTemplateId?: string | null;
 }

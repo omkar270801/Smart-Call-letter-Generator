@@ -12,7 +12,7 @@ Internal IIM Mumbai HR application for creating, saving, and bulk-generating per
 - Preview, print, and download generated letters as PDFs.
 - Manage saved templates: open, edit, duplicate, delete, and use for generation.
 
-Generated letters store their own values at the time they are created. Editing a template later does not alter already generated call letters.
+Generated call letters are tracked on their candidate records. A PDF is rendered when it is previewed, downloaded, or emailed; generated DOCX/PDF output is not kept on disk. The saved template is used again whenever the candidate letter is rendered.
 
 ## Technology
 
@@ -69,9 +69,9 @@ npm run dev
 3. Open **Candidate Database** and upload the candidate Excel/CSV file.
 4. Map the spreadsheet columns and import the candidates.
 5. Select **Bulk PDF Generate** or **Generate All**.
-6. Select a saved recruitment template in the generation dialog.
+6. Select a saved Word recruitment template in the generation dialog.
 7. Choose all, pending, or a list of application numbers, then generate.
-8. Preview, download, or print the created call letters.
+8. Preview, download, or print the call letters from the Candidate Database.
 
 ## Excel import format
 
@@ -88,7 +88,7 @@ Optional fields include Government Employee, Distance Education, CGPA, and Candi
 | Variable | Purpose |
 | --- | --- |
 | `DATABASE_URL` | PostgreSQL connection string |
-| `JWT_SECRET` | Token signing secret |
+| `JWT_SECRET` | Token signing secret; required for authentication |
 | `JWT_EXPIRES_IN` | Token validity period, e.g. `7d` |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | Initial administrator credentials |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` | SMTP settings if email delivery is enabled later |
@@ -109,7 +109,7 @@ server/                 Express API
 
 - The current Create Letter screen deliberately remains the template editor and preview screen.
 - Saved templates are scoped to the signed-in administrator.
-- Candidate removal deletes stored candidate records only; generated call letters remain available.
+- Candidate removal deletes the candidate records and their generated-letter status. Generated PDF/DOCX files are temporary and are not retained.
 
 ## License
 

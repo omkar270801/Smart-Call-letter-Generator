@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef } from 'react';
-import { Search, Download, Eye, Printer, Mail, Trash2, Wand2 } from 'lucide-react';
+import { Search, Download, Eye, Printer, Mail, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent } from '@/components/ui/card';
@@ -88,11 +88,6 @@ export function LettersListPage({ status, title }: LettersListPageProps) {
     if (!confirm(`Delete all ${letters.length} generated letter(s)? This cannot be undone.`)) return;
     try { const { data } = await lettersApi.deleteAllByStatus('generated'); alert(data.message); load(); } catch (error: any) { alert(error?.response?.data?.message || 'Unable to delete generated letters.'); }
   };
-  const fixAllDrafts = async () => {
-    if (!confirm(`Fix all ${letters.length} draft(s)? This will regenerate them using their saved templates.`)) return;
-    try { const { data } = await lettersApi.fixAllDrafts(); alert(data.message); load(); } catch (error: any) { alert(error?.response?.data?.message || 'Unable to fix drafts.'); }
-  };
-
   return (
     <div className="p-6 h-full overflow-y-auto">
       <div className="flex items-center justify-between gap-4 mb-6">
@@ -105,11 +100,6 @@ export function LettersListPage({ status, title }: LettersListPageProps) {
           {status === 'generated' && (
             <Button variant="destructive" onClick={deleteAllGenerated} disabled={!letters.length}>
               <Trash2 className="h-4 w-4 mr-1" />Delete All
-            </Button>
-          )}
-          {status === 'draft' && (
-            <Button onClick={fixAllDrafts} disabled={!letters.length}>
-              <Wand2 className="h-4 w-4 mr-1" />Fix All
             </Button>
           )}
         </div>

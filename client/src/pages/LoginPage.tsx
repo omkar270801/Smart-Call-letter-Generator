@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -9,43 +9,45 @@ import { authApi } from '@/lib/api';
 import { useAppStore } from '@/store/useAppStore';
 
 export function LoginPage() {
-  const [username, setUsername] = useState('admin@iimmumbai.ac.in');
-  const [password, setPassword] = useState('admin123');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [captchaId, setCaptchaId] = useState('');
   const [captchaCode, setCaptchaCode] = useState('');
   const [captchaInput, setCaptchaInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const captchaIdRef = useRef('');
   const navigate = useNavigate();
   const setUser = useAppStore((s) => s.setUser);
 
-  const refreshCaptcha = async () => {
+  const refreshCaptcha = useCallback(async () => {
     try {
-      const res = await authApi.getCaptcha(captchaId || undefined);
+      const res = await authApi.getCaptcha(captchaIdRef.current || undefined);
+      captchaIdRef.current = res.data.captchaId;
       setCaptchaId(res.data.captchaId);
       setCaptchaCode(res.data.captchaCode);
       setCaptchaInput('');
     } catch {
       setError('Unable to load CAPTCHA. Please try again.');
     }
-  };
+  }, []);
 
   useEffect(() => {
     void refreshCaptcha();
-  }, []);
+  }, [refreshCaptcha]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setError('');
     try {
-      const res = await authApi.login(username, password, captchaId, captchaInput);
+      const res = await authApi.login(email, password, captchaId, captchaInput);
       sessionStorage.setItem('token', res.data.token);
       setUser(res.data.user);
       navigate('/');
     } catch (err: any) {
       const serverMessage = err?.response?.data?.message;
-      setError(serverMessage || 'Invalid credentials. Default: admin@iimmumbai.ac.in / admin123');
+      setError(serverMessage || 'Invalid credentials.');
       if (serverMessage === 'Invalid CAPTCHA') {
         await refreshCaptcha();
       }
@@ -69,8 +71,8 @@ export function LoginPage() {
         <CardContent>
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="space-y-2">
-              <Label htmlFor="username">Username</Label>
-              <Input id="username" type="text" value={username} onChange={(e) => setUsername(e.target.value)} required />
+              <Label htmlFor="email">Username</Label>
+              <Input id="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
             </div>
             <div className="space-y-2">
               <Label htmlFor="password">Password</Label>

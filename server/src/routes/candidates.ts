@@ -1,8 +1,8 @@
 import { Router, Response } from 'express';
+import path from 'path';
 import multer from 'multer';
 import * as XLSX from 'xlsx';
 import { prisma } from '../lib/prisma';
-import { generateLettersByApplications } from '../lib/generator';
 import { AuthRequest, authMiddleware } from '../middleware/auth';
 
 function normalizeKey(key: string): string {
@@ -49,7 +49,13 @@ function findRowValue(row: Record<string, any>, target: string): any {
 }
 
 function parseBoolean(value: any): boolean {
-  return String(value || '').trim().toLowerCase() === 'yes';
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value === 1;
+  return ['yes', 'y', 'true', '1'].includes(String(value ?? '').trim().toLowerCase());
+}
+
+function parseCandidateType(value: unknown): 'fresher' | 'experienced' {
+  return String(value ?? '').trim().toLowerCase() === 'fresher' ? 'fresher' : 'experienced';
 }
 
 function serializeError(error: unknown): string {
@@ -73,7 +79,14 @@ function serializeError(error: unknown): string {
 }
 
 const router = Router();
-const upload = multer({ storage: multer.memoryStorage() });
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, callback) => {
+    const allowed = ['.csv', '.xls', '.xlsx'].includes(path.extname(file.originalname).toLowerCase());
+    callback(null, allowed);
+  },
+});
 
 router.use(authMiddleware);
 
@@ -120,8 +133,21 @@ router.get('/', async (req: AuthRequest, res: Response) => {
 
 router.post('/', async (req: AuthRequest, res: Response) => {
   try {
+    const { id: _id, _id: _legacyId, callLetterGenerated: _generated, callLetterTemplateId: _templateId, emailSent: _emailSent, createdAt: _createdAt, updatedAt: _updatedAt, ...input } = req.body || {};
+    if (typeof input.applicationNumber !== 'string' || !input.applicationNumber.trim() || typeof input.name !== 'string' || !input.name.trim()) {
+      return res.status(400).json({ message: 'Application number and candidate name are required.' });
+    }
     const candidate = await prisma.candidate.create({
-      data: req.body,
+      data: {
+        ...input,
+        applicationNumber: input.applicationNumber.trim(),
+        name: input.name.trim(),
+        email: typeof input.email === 'string' ? input.email.trim() : null,
+        mobile: typeof input.mobile === 'string' ? input.mobile.trim() : null,
+        callLetterGenerated: false,
+        callLetterTemplateId: null,
+        emailSent: false,
+      },
     });
 
     res.status(201).json(candidate);
@@ -141,17 +167,57 @@ router.delete('/', async (_req: AuthRequest, res: Response) => {
   }
 });
 
+router.delete('/:id', async (req: AuthRequest, res: Response) => {
+  try {
+    const id = String(req.params.id);
+    const existing = await prisma.candidate.findUnique({ where: { id } });
+    if (!existing) return res.status(404).json({ message: 'Candidate not found.' });
+
+    await prisma.candidate.delete({ where: { id } });
+    return res.json({ message: 'Candidate deleted successfully.' });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: 'Failed to delete candidate.' });
+  }
+});
+
 router.put('/:id', async (req: AuthRequest, res: Response) => {
   try {
+    const id = String(req.params.id);
+    const existing = await prisma.candidate.findUnique({ where: { id } });
+    if (!existing) return res.status(404).json({ message: 'Candidate not found.' });
+
+    const body = req.body || {};
+    const data: Record<string, unknown> = {};
+    for (const key of ['applicationNumber', 'name', 'email', 'mobile', 'position'] as const) {
+      if (Object.prototype.hasOwnProperty.call(body, key)) {
+        const value = body[key];
+        if (value !== null && typeof value !== 'string') {
+          return res.status(400).json({ message: `${key} must be text.` });
+        }
+        data[key] = typeof value === 'string' ? value.trim() : null;
+      }
+    }
+    if (typeof data.applicationNumber === 'string' && !data.applicationNumber) {
+      return res.status(400).json({ message: 'Application number cannot be empty.' });
+    }
+    if (typeof data.name === 'string' && !data.name) {
+      return res.status(400).json({ message: 'Candidate name cannot be empty.' });
+    }
+    if ('email' in data && String(data.email || '').toLowerCase() !== String(existing.email || '').toLowerCase()) {
+      data.emailSent = false;
+    }
+
     const candidate = await prisma.candidate.update({
-      where: { id: String(req.params.id) },
-      data: req.body,
+      where: { id },
+      data: data as any,
     });
 
     res.json(candidate);
   } catch (err) {
     console.error(err);
-    res.status(500).json({ message: 'Failed to update candidate' });
+    const error = err as { code?: string };
+    res.status(error.code === 'P2002' ? 409 : 500).json({ message: error.code === 'P2002' ? 'Application number is already in use.' : 'Failed to update candidate' });
   }
 });
 
@@ -165,6 +231,13 @@ router.post(
           message: 'No file uploaded',
         });
       }
+
+      if (req.body.positionOverride !== undefined && typeof req.body.positionOverride !== 'string') {
+        return res.status(400).json({ message: 'Position must be text.' });
+      }
+      const positionOverride = typeof req.body.positionOverride === 'string'
+        ? req.body.positionOverride.trim()
+        : '';
 
      const workbook = XLSX.read(req.file.buffer, {
   type: 'buffer',
@@ -194,12 +267,7 @@ const rows = XLSX.utils
     );
   });
 
-console.log('====================================');
-console.log('BULK UPLOAD STARTED');
-console.log('Sheet:', sheetName);
-console.log('Actual Excel rows:', rows.length);
-console.log('FIRST ROW:', rows[0]);
-console.log('====================================');
+console.info(`Bulk candidate upload started. Sheet: ${sheetName}; rows: ${rows.length}.`);
 
       const candidates = [];
       const seenApplicationNumbers = new Set<string>();
@@ -223,63 +291,31 @@ console.log('====================================');
           : String(mobileValue).trim();
 
         if (!applicationNumber || seenApplicationNumbers.has(applicationNumber)) {
-          console.log('Skipped row:', row);
           skippedRows++;
           continue;
         }
         seenApplicationNumbers.add(applicationNumber);
 
+        const candidateData = {
+          applicationNumber,
+          name: String(findRowValue(row, 'name') ?? findRowValue(row, 'Candidate Name') ?? findRowValue(row, 'Applicant Name') ?? '').trim(),
+          email: String(findRowValue(row, 'email') ?? findRowValue(row, 'Email') ?? '').trim(),
+          mobile,
+          position: positionOverride || String(findRowValue(row, 'position') ?? findRowValue(row, 'Position') ?? findRowValue(row, 'Area') ?? '').trim(),
+          isGovernmentEmployee: parseBoolean(findRowValue(row, 'isGovernmentEmployee') ?? findRowValue(row, 'Government Employee')),
+          hasDistanceEducation: parseBoolean(findRowValue(row, 'hasDistanceEducation') ?? findRowValue(row, 'Distance Education')),
+          hasCGPA: parseBoolean(findRowValue(row, 'hasCGPA') ?? findRowValue(row, 'CGPA')),
+          candidateType: parseCandidateType(findRowValue(row, 'candidateType') ?? findRowValue(row, 'Candidate Type')),
+        };
+        const existing = await prisma.candidate.findUnique({
+          where: { applicationNumber },
+          select: { email: true },
+        });
+        const emailChanged = String(existing?.email || '').toLowerCase() !== candidateData.email.toLowerCase();
         const candidate = await prisma.candidate.upsert({
-          where: {
-            applicationNumber,
-          },
-
-          update: {
-            applicationNumber,
-            name:
-              String(findRowValue(row, 'name') ?? findRowValue(row, 'Candidate Name') ?? findRowValue(row, 'Applicant Name') ?? '').trim(),
-
-            email:
-              String(findRowValue(row, 'email') ?? findRowValue(row, 'Email') ?? '').trim(),
-
-            mobile,
-
-            position:
-              String(findRowValue(row, 'position') ?? findRowValue(row, 'Position') ?? findRowValue(row, 'Area') ?? '').trim(),
-
-            isGovernmentEmployee: parseBoolean(findRowValue(row, 'isGovernmentEmployee') ?? findRowValue(row, 'Government Employee')),
-
-            hasDistanceEducation: parseBoolean(findRowValue(row, 'hasDistanceEducation') ?? findRowValue(row, 'Distance Education')),
-
-            hasCGPA: parseBoolean(findRowValue(row, 'hasCGPA') ?? findRowValue(row, 'CGPA')),
-
-            candidateType:
-              String(findRowValue(row, 'candidateType') ?? findRowValue(row, 'Candidate Type') ?? 'experienced').trim().toLowerCase(),
-          },
-
-          create: {
-            applicationNumber,
-
-            name:
-              String(findRowValue(row, 'name') ?? findRowValue(row, 'Candidate Name') ?? findRowValue(row, 'Applicant Name') ?? '').trim(),
-
-            email:
-              String(findRowValue(row, 'email') ?? findRowValue(row, 'Email') ?? '').trim(),
-
-            mobile,
-
-            position:
-              String(findRowValue(row, 'position') ?? findRowValue(row, 'Position') ?? findRowValue(row, 'Area') ?? '').trim(),
-
-            isGovernmentEmployee: parseBoolean(findRowValue(row, 'isGovernmentEmployee') ?? findRowValue(row, 'Government Employee')),
-
-            hasDistanceEducation: parseBoolean(findRowValue(row, 'hasDistanceEducation') ?? findRowValue(row, 'Distance Education')),
-
-            hasCGPA: parseBoolean(findRowValue(row, 'hasCGPA') ?? findRowValue(row, 'CGPA')),
-
-            candidateType:
-              String(findRowValue(row, 'candidateType') ?? findRowValue(row, 'Candidate Type') ?? 'experienced').trim().toLowerCase(),
-          },
+          where: { applicationNumber },
+          update: { ...candidateData, ...(emailChanged ? { emailSent: false } : {}) },
+          create: candidateData,
         });
 
         candidates.push(candidate);
@@ -297,222 +333,6 @@ console.log('====================================');
       res.status(500).json({
         message: 'Bulk upload failed',
         error: err.message,
-      });
-    }
-  }
-);
-
-const LETTER_CLAUSE_DEFAULTS: Record<string, boolean> = {
-  subjectToEligibility: true,
-  originalDocumentsRequired: true,
-  selfAttestedCopies: true,
-  nocRequired: true,
-  distanceEducationClause: false,
-  cgpaConversionClause: false,
-  experienceCertificateClause: true,
-  computerSkillTestQualifying: true,
-  finalSelectionClause: true,
-  noTADA: true,
-  attendanceConfirmation: true,
-  canvassingDisqualification: true,
-};
-
-router.post(
-  '/bulk-upload',
-  upload.single('file'),
-  async (req: AuthRequest, res: Response) => {
-    try {
-      if (!req.file) {
-        return res.status(400).json({
-          message: 'No file uploaded',
-        });
-      }
-
-      const workbook = XLSX.read(req.file.buffer, {
-        type: 'buffer',
-      });
-
-      if (!workbook.SheetNames.length) {
-        return res.status(400).json({
-          message: 'Excel file contains no sheets',
-        });
-      }
-
-      const sheetName = workbook.SheetNames[0];
-      const sheet = workbook.Sheets[sheetName];
-
-      const rows = XLSX.utils
-  .sheet_to_json<Record<string, any>>(sheet, {
-    defval: '',
-    raw: false,
-    blankrows: false,
-  })
-  .filter((row) =>
-    Object.values(row).some(
-      (value) => String(value ?? '').trim() !== ''
-    )
-  );
-
-console.log('====================================');
-console.log('BULK UPLOAD STARTED');
-console.log('Sheet:', sheetName);
-console.log('Actual non-empty Excel rows:', rows.length);
-console.log('====================================');
-
-      console.log('====================================');
-      console.log('BULK UPLOAD STARTED');
-      console.log('Sheet:', sheetName);
-      console.log('Excel rows:', rows.length);
-      console.log('====================================');
-
-      const candidates = [];
-
-      for (const row of rows) {
-        const applicationNumber = String(
-          findRowValue(row, 'applicationNumber') ??
-          findRowValue(row, 'Application Number') ??
-          findRowValue(row, 'Application No') ??
-          findRowValue(row, 'Application No.') ??
-          findRowValue(row, 'Application No. / Registration No.') ??
-          findRowValue(row, 'Registration Number') ??
-          findRowValue(row, 'Registration No') ??
-          findRowValue(row, 'Registration No.') ??
-          findRowValue(row, 'App No') ??
-          findRowValue(row, 'App No.') ??
-          findRowValue(row, 'AppNumber') ??
-          findRowValue(row, 'regNo') ??
-          findRowValue(row, 'Reg No') ??
-          findRowValue(row, 'Reg No.') ??
-          ''
-        ).trim();
-
-        console.log(
-          'Processing application:',
-          applicationNumber || '[EMPTY]'
-        );
-
-        // IMPORTANT:
-        // Do not create a candidate if there is no application number.
-        if (!applicationNumber) {
-          console.log('Skipped row:', row);
-          continue;
-        }
-
-        const mobileValue =
-          findRowValue(row, 'mobile') ??
-          findRowValue(row, 'Mobile Number');
-
-        const mobile =
-          mobileValue === undefined ||
-          mobileValue === null ||
-          mobileValue === ''
-            ? null
-            : String(mobileValue).trim();
-
-        const name = String(
-          findRowValue(row, 'name') ??
-          findRowValue(row, 'Candidate Name') ??
-          findRowValue(row, 'Applicant Name') ??
-          ''
-        ).trim();
-
-        const email = String(
-          findRowValue(row, 'email') ??
-          findRowValue(row, 'Email') ??
-          ''
-        ).trim();
-
-        const position = String(
-          findRowValue(row, 'position') ??
-          findRowValue(row, 'Position') ??
-          findRowValue(row, 'Area') ??
-          ''
-        ).trim();
-
-        const candidateType = String(
-          findRowValue(row, 'candidateType') ??
-          findRowValue(row, 'Candidate Type') ??
-          'experienced'
-        )
-          .trim()
-          .toLowerCase();
-
-        const candidate = await prisma.candidate.upsert({
-          where: {
-            applicationNumber,
-          },
-
-          update: {
-            name,
-            email,
-            mobile,
-            position,
-
-            isGovernmentEmployee: parseBoolean(
-              findRowValue(row, 'isGovernmentEmployee') ??
-              findRowValue(row, 'Government Employee')
-            ),
-
-            hasDistanceEducation: parseBoolean(
-              findRowValue(row, 'hasDistanceEducation') ??
-              findRowValue(row, 'Distance Education')
-            ),
-
-            hasCGPA: parseBoolean(
-              findRowValue(row, 'hasCGPA') ??
-              findRowValue(row, 'CGPA')
-            ),
-
-            candidateType,
-          },
-
-          create: {
-            applicationNumber,
-            name,
-            email,
-            mobile,
-            position,
-
-            isGovernmentEmployee: parseBoolean(
-              findRowValue(row, 'isGovernmentEmployee') ??
-              findRowValue(row, 'Government Employee')
-            ),
-
-            hasDistanceEducation: parseBoolean(
-              findRowValue(row, 'hasDistanceEducation') ??
-              findRowValue(row, 'Distance Education')
-            ),
-
-            hasCGPA: parseBoolean(
-              findRowValue(row, 'hasCGPA') ??
-              findRowValue(row, 'CGPA')
-            ),
-
-            candidateType,
-          },
-        });
-
-        candidates.push(candidate);
-      }
-
-      console.log('====================================');
-      console.log('BULK UPLOAD FINISHED');
-      console.log('Excel rows:', rows.length);
-      console.log('Candidates processed:', candidates.length);
-      console.log('====================================');
-
-      return res.json({
-        message: `${candidates.length} candidates processed`,
-        excelRows: rows.length,
-        candidatesProcessed: candidates.length,
-        candidates,
-      });
-    } catch (err: any) {
-      console.error('BULK UPLOAD ERROR:', err);
-
-      return res.status(500).json({
-        message: 'Bulk upload failed',
-        error: err?.message || String(err),
       });
     }
   }
