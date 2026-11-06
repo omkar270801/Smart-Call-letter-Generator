@@ -14,6 +14,7 @@ const router = Router();
 router.use(authMiddleware);
 
 const PLACEHOLDER_REGEX = /_{3,}|\{\{\s*TOTAL\s*\}\}/i;
+const NAME_PLACEHOLDER_REGEX = /\{\{\s*NAME\s*\}\}/gi;
 const dataDirectory = path.join(__dirname, '../../data');
 const draftPath = path.join(dataDirectory, 'template.json');
 const historyPath = path.join(dataDirectory, 'email-history.json');
@@ -128,12 +129,14 @@ function validateTemplate(value: unknown): string {
   return sanitizeHtml(value);
 }
 
-function renderRecipient(template: string, total: number | null): string {
-  if (total === null) return template;
-  const amount = `₹${total.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}/-`;
-  const replacement = `<strong>${escapeHtml(amount)}</strong>`;
+function renderRecipient(template: string, total: number | null, name: string): string {
   let html = template;
-  while (hasPlaceholder(html)) html = html.replace(PLACEHOLDER_REGEX, replacement);
+  if (total !== null) {
+    const amount = `₹${total.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}/-`;
+    const replacement = `<strong>${escapeHtml(amount)}</strong>`;
+    while (hasPlaceholder(html)) html = html.replace(PLACEHOLDER_REGEX, replacement);
+  }
+  html = html.replace(NAME_PLACEHOLDER_REGEX, escapeHtml(name));
   return html;
 }
 
@@ -224,19 +227,20 @@ router.post('/faculty', (req, res, next) => upload.single('file')(req, res, (err
   if (!req.file || !['.xlsx', '.xls', '.csv'].includes(path.extname(req.file.originalname).toLowerCase())) return res.status(400).json({ message: 'Upload an .xlsx, .xls, or .csv file.' });
   try {
     const workbook = XLSX.read(req.file.buffer, { type: 'buffer', cellFormula: false });
-    const firstSheet = workbook.SheetNames[0];
-    if (!firstSheet) return res.status(400).json({ message: 'The uploaded file has no worksheets.' });
-    const matrix = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[firstSheet], { header: 1, defval: '', raw: true });
-    if (!matrix.length) return res.status(400).json({ message: 'The first worksheet is empty.' });
+    const sheetNames = workbook.SheetNames;
+    if (!sheetNames.length) return res.status(400).json({ message: 'The uploaded file has no worksheets.' });
+    const requestedSheet = typeof req.body.sheetName === 'string' ? req.body.sheetName : sheetNames[0];
+    if (!sheetNames.includes(requestedSheet)) return res.status(400).json({ message: 'The selected worksheet does not exist in the uploaded file.' });
+    const matrix = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[requestedSheet], { header: 1, defval: '', raw: true });
     const header = matrix[0];
-    const columns = header.map((cell, index) => String(cell ?? '').trim() || `Column ${index + 1}`);
+    const columns = (header || []).map((cell, index) => String(cell ?? '').trim() || `Column ${index + 1}`);
     const rows = matrix.slice(1).filter((row) => row.some((cell) => cell !== '' && cell !== null && cell !== undefined)).map((row) =>
       columns.map((_column, index) => {
         const value = row[index];
         return value === null || value === undefined ? '' : value;
       })
     );
-    return res.json({ columns, rows });
+    return res.json({ columns, rows, sheetNames, selectedSheet: requestedSheet });
   } catch {
     return res.status(400).json({ message: 'The spreadsheet could not be read.' });
   }
@@ -248,7 +252,7 @@ router.post('/preview', (req, res) => {
     const recipients = validateRecipients(req.body?.recipients, hasPlaceholder(templateHtml));
     return res.json({
       hasPlaceholder: hasPlaceholder(templateHtml),
-      recipients: recipients.map((recipient) => ({ ...recipient, html: renderRecipient(templateHtml, recipient.total) })),
+      recipients: recipients.map((recipient) => ({ ...recipient, html: renderRecipient(templateHtml, recipient.total, recipient.name) })),
     });
   } catch (error) {
     return fail(res, error, 'Could not create the email preview.');
@@ -435,7 +439,7 @@ router.post('/send', (req, res, next) => emailAttachmentUpload.array('attachment
             to: recipient.email,
             ...(cc.length ? { cc } : {}),
             subject: subject.trim(),
-            html: renderRecipient(templateHtml, recipient.total),
+            html: renderRecipient(templateHtml, recipient.total, recipient.name),
             ...(uploadedAttachments.length ? {
               attachments: uploadedAttachments.map((file, attachmentIndex) => ({
                 filename: attachments[attachmentIndex].fileName,

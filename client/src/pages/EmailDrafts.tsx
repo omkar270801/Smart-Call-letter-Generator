@@ -67,6 +67,10 @@ export function EmailDrafts() {
 	const [savingDraft, setSavingDraft] = useState(false);
 	const [columns, setColumns] = useState<string[]>([]);
 	const [rawRows, setRawRows] = useState<unknown[][]>([]);
+	const [facultyFile, setFacultyFile] = useState<File | null>(null);
+	const [sheetNames, setSheetNames] = useState<string[]>([]);
+	const [selectedSheet, setSelectedSheet] = useState('');
+	const [facultyLoading, setFacultyLoading] = useState(false);
 	const [nameColumn, setNameColumn] = useState('');
 	const [emailColumn, setEmailColumn] = useState('');
 	const [totalColumn, setTotalColumn] = useState('');
@@ -276,14 +280,14 @@ export function EmailDrafts() {
 		}
 	}
 
-	function insertPlaceholder() {
+	function insertPlaceholder(placeholder: string) {
 		const textarea = textareaRef.current;
 		const start = textarea?.selectionStart ?? draft.length;
 		const end = textarea?.selectionEnd ?? draft.length;
-		setDraft(`${draft.slice(0, start)}{{TOTAL}}${draft.slice(end)}`);
+		setDraft(`${draft.slice(0, start)}${placeholder}${draft.slice(end)}`);
 		requestAnimationFrame(() => {
 			textareaRef.current?.focus();
-			textareaRef.current?.setSelectionRange(start + 9, start + 9);
+			textareaRef.current?.setSelectionRange(start + placeholder.length, start + placeholder.length);
 		});
 	}
 
@@ -325,10 +329,24 @@ export function EmailDrafts() {
 		return index < 0 ? '' : String(index);
 	}
 
-	async function uploadFaculty(file?: File) {
+	async function uploadFaculty(file?: File, sheetName?: string) {
 		if (!file) return;
+		if (file !== facultyFile) {
+			setColumns([]);
+			setRawRows([]);
+			setSheetNames([]);
+			setSelectedSheet('');
+			setNameColumn('');
+			setEmailColumn('');
+			setTotalColumn('');
+			setSelectedRows([]);
+			setSendResults({});
+		}
 		const form = new FormData();
 		form.append('file', file);
+		if (sheetName) form.append('sheetName', sheetName);
+		setFacultyFile(file);
+		setFacultyLoading(true);
 		setFacultyMessage('Reading faculty data...');
 		setPreviewMessage('');
 		setPreviewEntries([]);
@@ -336,6 +354,8 @@ export function EmailDrafts() {
 			const response = await api.post('/email-drafts/faculty', form);
 			setColumns(response.data.columns);
 			setRawRows(response.data.rows);
+			setSheetNames(response.data.sheetNames);
+			setSelectedSheet(response.data.selectedSheet);
 			setNameColumn(inferColumn(response.data.columns, /name|faculty/i));
 			setEmailColumn(inferColumn(response.data.columns, /e-?mail/i));
 			setTotalColumn(inferColumn(response.data.columns, /total|usage|amount|tea.?post/i));
@@ -344,12 +364,17 @@ export function EmailDrafts() {
 			setFacultyMessage(`${response.data.rows.length} faculty rows loaded.`);
 		} catch (error) {
 			setFacultyMessage(errorMessage(error));
+		} finally {
+			setFacultyLoading(false);
 		}
 	}
 
 	function removeFaculty() {
 		setColumns([]);
 		setRawRows([]);
+		setFacultyFile(null);
+		setSheetNames([]);
+		setSelectedSheet('');
 		setNameColumn('');
 		setEmailColumn('');
 		setTotalColumn('');
@@ -421,8 +446,8 @@ export function EmailDrafts() {
 		}
 	}
 
-	const canSend = Boolean(selectedSender && previewRecipients.length);
-	const canSendTest = Boolean(selectedSender && validRecipients.length);
+	const canSend = Boolean(selectedSender && previewRecipients.length && !facultyLoading);
+	const canSendTest = Boolean(selectedSender && validRecipients.length && !facultyLoading);
 	const visibleHistory = historyFilter === 'all' ? history : history.filter((entry) => entry.status === historyFilter);
 	const historyPageCount = Math.max(1, Math.ceil(visibleHistory.length / EMAIL_HISTORY_PAGE_SIZE));
 	const paginatedHistory = visibleHistory.slice(
@@ -469,7 +494,8 @@ export function EmailDrafts() {
 					<label className="mb-4 flex max-w-sm items-center gap-3 text-sm font-medium">Template mode<select className="h-10 min-w-0 flex-1 rounded-md border bg-background px-3 text-sm" value={mode} onChange={(event) => setMode(event.target.value as 'manual' | 'word')}><option value="manual">Write manually</option><option value="word">Upload Word (.docx)</option></select></label>
 					{mode === 'manual' ? <>
 						<textarea ref={textareaRef} value={draft} onChange={(event) => setDraft(event.target.value)} rows={12} className="w-full resize-y rounded-md border bg-background p-3 font-mono text-sm leading-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label="Manual email template" />
-						<div className="mt-3 flex flex-wrap gap-2"><Button type="button" variant="outline" onClick={insertPlaceholder}><Plus className="mr-2 h-4 w-4" />Insert total placeholder</Button><Button type="button" variant="outline" onClick={() => setDraft('')}><X className="mr-2 h-4 w-4" />Clear</Button><Button type="button" onClick={() => void saveDraft()} disabled={savingDraft}><Save className="mr-2 h-4 w-4" />Save manual draft</Button></div>
+						<div className="mt-3 flex flex-wrap gap-2"><Button type="button" variant="outline" onClick={() => insertPlaceholder('{{name}}')}><Plus className="mr-2 h-4 w-4" />Insert name placeholder</Button><Button type="button" variant="outline" onClick={() => insertPlaceholder('{{TOTAL}}')}><Plus className="mr-2 h-4 w-4" />Insert total placeholder</Button><Button type="button" variant="outline" onClick={() => setDraft('')}><X className="mr-2 h-4 w-4" />Clear</Button><Button type="button" onClick={() => void saveDraft()} disabled={savingDraft}><Save className="mr-2 h-4 w-4" />Save manual draft</Button></div>
+						<p className="mt-2 text-xs text-muted-foreground">Use {'{{name}}'} to personalize the message with each faculty member’s name.</p>
 						{draftMessage && <p className="mt-2 text-sm text-muted-foreground" role="status">{draftMessage}</p>}
 					</> : <div className="rounded-md border border-dashed p-6 text-center">
 						<div className="flex flex-wrap items-center justify-center gap-2"><label className="inline-flex cursor-pointer items-center gap-2 rounded-md border bg-background px-4 py-2 text-sm font-medium hover:bg-muted"><FileUp className="h-4 w-4" />Choose Word document<input className="sr-only" type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" onChange={(event) => { void uploadTemplate(event.target.files?.[0]); event.currentTarget.value = ''; }} /></label>{templateHtml && <Button type="button" variant="outline" onClick={removeTemplate}><Trash2 className="h-4 w-4" />Remove</Button>}</div>
@@ -488,7 +514,8 @@ export function EmailDrafts() {
 				</section>
 
 				<section className="border-b pb-7">
-					<div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-lg font-semibold">C. Faculty data</h2><p className="text-sm text-muted-foreground">Excel or CSV, first worksheet only</p></div><div className="flex flex-wrap gap-2"><label className="inline-flex cursor-pointer items-center gap-2 rounded-md border bg-card px-3 py-2 text-sm font-medium hover:bg-muted"><Upload className="h-4 w-4" />Upload Excel / CSV<input className="sr-only" type="file" accept=".xlsx,.xls,.csv" onChange={(event) => { void uploadFaculty(event.target.files?.[0]); event.currentTarget.value = ''; }} /></label>{columns.length > 0 && <Button type="button" variant="outline" onClick={removeFaculty}><Trash2 className="h-4 w-4" />Remove</Button>}</div></div>
+					<div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-lg font-semibold">C. Faculty data</h2><p className="text-sm text-muted-foreground">Excel or CSV{sheetNames.length > 1 ? ' · choose a worksheet after upload' : ''}</p></div><div className="flex flex-wrap gap-2"><label className="inline-flex cursor-pointer items-center gap-2 rounded-md border bg-card px-3 py-2 text-sm font-medium hover:bg-muted"><Upload className="h-4 w-4" />Upload Excel / CSV<input className="sr-only" type="file" accept=".xlsx,.xls,.csv" disabled={facultyLoading} onChange={(event) => { void uploadFaculty(event.target.files?.[0]); event.currentTarget.value = ''; }} /></label>{columns.length > 0 && <Button type="button" variant="outline" disabled={facultyLoading} onClick={removeFaculty}><Trash2 className="h-4 w-4" />Remove</Button>}</div></div>
+					{sheetNames.length > 1 && <label className="mb-3 block max-w-sm space-y-1 text-sm">Worksheet<select className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={selectedSheet} disabled={facultyLoading} onChange={(event) => { if (facultyFile) void uploadFaculty(facultyFile, event.target.value); }}><option value="" disabled>Select worksheet</option>{sheetNames.map((sheetName) => <option key={sheetName} value={sheetName}>{sheetName}</option>)}</select></label>}
 					{columns.length > 0 && <div className="grid gap-3 sm:grid-cols-3">
 						{[['Name', nameColumn, setNameColumn], ['Email', emailColumn, setEmailColumn], ['Total', totalColumn, setTotalColumn]].map(([label, value, setter]) => <label key={String(label)} className="space-y-1 text-sm">{String(label)} column<select className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={String(value)} onChange={(event) => setMapping(setter as (value: string) => void, event.target.value)}><option value="">Not mapped</option>{columns.map((column, index) => <option key={`${column}-${index}`} value={index}>{column}</option>)}</select></label>)}
 					</div>}
