@@ -8,6 +8,7 @@ import Docxtemplater from 'docxtemplater';
 import { prisma } from '../lib/prisma';
 import { AuthRequest, authMiddleware } from '../middleware/auth';
 import { resolveTemplatePath } from '../lib/templatePath';
+import { normalizeApplicationNumberPlaceholder } from '../lib/wordTemplate';
 
 const router = Router();
 
@@ -91,8 +92,8 @@ const FIELD_OPTIONS = [
   'requiredDocuments',
 ];
 
-function detectPlaceholders(filePath: string): string[] {
-  const zip = new PizZip(fs.readFileSync(filePath));
+function detectPlaceholders(docxBuffer: Buffer): string[] {
+  const zip = new PizZip(docxBuffer);
 
   const xml = Object.keys(zip.files)
     .filter((name) =>
@@ -127,9 +128,12 @@ router.post(
       }
 
       let placeholders: string[];
+      let normalized: ReturnType<typeof normalizeApplicationNumberPlaceholder>;
+      const uploadedBuffer = fs.readFileSync(req.file.path);
 
       try {
-        placeholders = detectPlaceholders(req.file.path);
+        normalized = normalizeApplicationNumberPlaceholder(uploadedBuffer);
+        placeholders = detectPlaceholders(normalized.buffer);
       } catch {
         fs.unlink(req.file.path, () => undefined);
 
@@ -137,6 +141,8 @@ router.post(
           message: 'The uploaded file is not a valid DOCX document.',
         });
       }
+
+      if (normalized.changed) fs.writeFileSync(req.file.path, normalized.buffer);
 
       const documentPath =
         `/uploads/templates/${req.file.filename}`;

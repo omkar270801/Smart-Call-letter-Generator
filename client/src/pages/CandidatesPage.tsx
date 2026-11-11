@@ -355,6 +355,8 @@ export function CandidatesPage() {
 
   const [editCandidate, setEditCandidate] = useState<Candidate | null>(null);
   const [editForm, setEditForm] = useState<Partial<Candidate>>({});
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState('');
   const [deletingCandidateId, setDeletingCandidateId] = useState<string | null>(null);
 
   const handlePreview = (c: Candidate) => {
@@ -540,6 +542,7 @@ export function CandidatesPage() {
   const handleEdit = (c: Candidate) => {
     setEditCandidate(c);
     setEditForm({ ...c });
+    setEditError('');
   };
 
   const handleGenerateOne = (c: Candidate) => {
@@ -549,16 +552,26 @@ export function CandidatesPage() {
   };
 
   const saveEdit = async () => {
-    if (!editCandidate) return;
+    if (!editCandidate || savingEdit) return;
     const id = getCandidateId(editCandidate);
-    if (!id) return;
+    if (!id) {
+      setEditError('This candidate is missing an ID and cannot be updated. Refresh the page and try again.');
+      return;
+    }
+    setSavingEdit(true);
+    setEditError('');
     try {
-      await candidatesApi.update(id, editForm);
+      const response = await candidatesApi.update(id, editForm);
+      const updatedCandidate = response.data as Candidate;
+      setCandidates((current) => current.map((candidate) =>
+        getCandidateId(candidate) === id ? updatedCandidate : candidate
+      ));
       alert('Candidate updated successfully.');
       setEditCandidate(null);
-      loadCandidates();
-    } catch {
-      alert('Update failed.');
+    } catch (error: any) {
+      setEditError(error?.response?.data?.message || error?.message || 'Candidate could not be updated. Please try again.');
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -1001,7 +1014,7 @@ export function CandidatesPage() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!editCandidate} onOpenChange={(open) => { if (!open) setEditCandidate(null); }}>
+      <Dialog open={!!editCandidate} onOpenChange={(open) => { if (!open && !savingEdit) setEditCandidate(null); }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Edit Candidate - {editCandidate?.applicationNumber}</DialogTitle>
@@ -1013,6 +1026,7 @@ export function CandidatesPage() {
                 <Input
                   value={editForm.applicationNumber ?? ''}
                   onChange={(e) => setEditForm({ ...editForm, applicationNumber: e.target.value })}
+                  disabled={savingEdit}
                 />
               </div>
               <div>
@@ -1020,6 +1034,7 @@ export function CandidatesPage() {
                 <Input
                   value={editForm.name ?? ''}
                   onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
+                  disabled={savingEdit}
                 />
               </div>
               <div>
@@ -1028,6 +1043,7 @@ export function CandidatesPage() {
                   type="email"
                   value={editForm.email ?? ''}
                   onChange={(e) => setEditForm({ ...editForm, email: e.target.value })}
+                  disabled={savingEdit}
                 />
               </div>
               <div>
@@ -1035,6 +1051,7 @@ export function CandidatesPage() {
                 <Input
                   value={editForm.mobile ?? ''}
                   onChange={(e) => setEditForm({ ...editForm, mobile: e.target.value })}
+                  disabled={savingEdit}
                 />
               </div>
               <div>
@@ -1042,13 +1059,15 @@ export function CandidatesPage() {
                 <Input
                   value={editForm.position ?? ''}
                   onChange={(e) => setEditForm({ ...editForm, position: e.target.value })}
+                  disabled={savingEdit}
                 />
               </div>
             </div>
           )}
+          {editError && <p className="mt-3 text-sm text-destructive" role="alert">{editError}</p>}
           <div className="flex justify-end gap-2 mt-4">
-            <Button variant="outline" onClick={() => setEditCandidate(null)}>Cancel</Button>
-            <Button onClick={saveEdit}>Save</Button>
+            <Button variant="outline" onClick={() => setEditCandidate(null)} disabled={savingEdit}>Cancel</Button>
+            <Button onClick={saveEdit} disabled={savingEdit}>{savingEdit ? 'Saving...' : 'Save'}</Button>
           </div>
         </DialogContent>
       </Dialog>
@@ -1134,7 +1153,7 @@ export function CandidatesPage() {
       </Dialog>
 
       <Dialog open={emailOpen} onOpenChange={(v) => { if (!v && !sending) setEmailOpen(false); }}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="w-[calc(100vw-2rem)] max-w-3xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Send Call Letter Email</DialogTitle>
           </DialogHeader>
@@ -1200,7 +1219,7 @@ export function CandidatesPage() {
               )}
             </div>
 
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="sticky bottom-0 flex justify-end gap-2 border-t border-gray-200 bg-background pt-3">
               <Button variant="outline" onClick={() => setEmailOpen(false)} disabled={sending}>
                 Cancel
               </Button>
