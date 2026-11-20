@@ -1,116 +1,123 @@
 # Smart Call Letter Generator
 
-Internal IIM Mumbai HR application for creating, saving, and bulk-generating personalised call letters.
+Internal IIM Mumbai HR application for creating and managing personalised call
+letters, recruitment templates, and candidate records.
 
-## What it does
+## Features
 
-- Create a call letter with a fixed official A4 layout and live preview.
-- Save work-in-progress letters as drafts.
-- Save a letter configuration as a reusable **Recruitment Template**.
-- Import candidates from an Excel or CSV file, with column mapping.
-- Select a saved template and generate personalised call letters for selected candidates or the full candidate list.
-- Preview, print, and download generated letters as PDFs.
-- Manage saved templates: open, edit, duplicate, delete, and use for generation.
+- Create and save call-letter drafts and reusable recruitment templates.
+- Import candidates from CSV or Excel files.
+- Generate, preview, download, and email candidate letters.
+- Import Word templates and map document placeholders to candidate data.
+- Manage email drafts and SMTP sender accounts.
 
-Generated call letters are tracked on their candidate records. A PDF is rendered when it is previewed, downloaded, or emailed; generated DOCX/PDF output is not kept on disk. The saved template is used again whenever the candidate letter is rendered.
+Generated documents are rendered when needed rather than retained as generated
+PDF/DOCX files. Uploaded Word templates, photos, and other application uploads
+are stored under `server/uploads`; SMTP sender settings are stored under `data`.
+Back up these directories as well as PostgreSQL.
 
 ## Technology
 
 - Frontend: React, TypeScript, Vite, Tailwind CSS
-- Backend: Node.js, Express, Prisma
-- Database: PostgreSQL
-- Authentication: JWT-based administrator login
+- API: Node.js, Express 5, TypeScript
+- Database: PostgreSQL via Prisma
+- Authentication: JWT
 
-## Prerequisites
+## Requirements
 
-- Node.js 18 or newer
-- PostgreSQL database
+- Node.js 22.12 or newer (Node.js 24 LTS recommended)
+- PostgreSQL 14 or newer
+- Chrome/Chromium runtime libraries for server-side PDF generation on Linux
 
-## Setup
+## Local development
 
-Install dependencies:
+Install the root and frontend dependencies:
 
 ```bash
-npm install
-npm --prefix client install
-npm --prefix server install
+npm ci
+npm ci --prefix client
 ```
 
-Create `server/.env` from `server/.env.example`, then set at least:
+Before installing the server dependencies, create `server/.env` from
+`server/.env.example`. Prisma needs `DATABASE_URL` to generate its client. Set
+a local PostgreSQL connection, a unique JWT secret, and the initial
+administrator credentials:
 
 ```env
-DATABASE_URL="postgresql://USER:PASSWORD@localhost:5432/call_letter_generator"
-JWT_SECRET="replace-with-a-secure-secret"
-ADMIN_EMAIL="admin@iimmumbai.ac.in"
-ADMIN_PASSWORD="change-this-password"
+DATABASE_URL=postgresql://USER:PASSWORD@localhost:5432/call_letter_generator?schema=public
+JWT_SECRET=replace-with-at-least-32-random-characters
+ADMIN_EMAIL=admin@example.com
+ADMIN_PASSWORD=replace-with-a-unique-password
+CLIENT_URL=http://localhost:5174
 ```
 
-Apply database migrations and generate the Prisma client:
+Then install the server dependencies:
 
 ```bash
-cd server
-npx prisma migrate deploy
-npx prisma generate
+npm ci --prefix server
 ```
 
-Run the application from the project root:
+Generate a secret with:
 
 ```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+```
+
+Apply committed migrations and start the frontend and API:
+
+```bash
+npm --prefix server exec prisma -- migrate deploy
 npm run dev
 ```
 
-- Frontend: `http://localhost:5173`
-- API: `http://localhost:5000`
+The Vite development server is at `http://localhost:5174` and proxies API and
+upload requests to the API at `http://localhost:5000`. The API health endpoint
+is `http://localhost:5000/api/health`.
 
-## Main workflow
+## Production
 
-1. Open **Create Letter** and enter the recruitment and reporting details.
-2. Select **Save as Template**, provide a name, and save the reusable configuration.
-3. Open **Candidate Database** and upload the candidate Excel/CSV file.
-4. Map the spreadsheet columns and import the candidates.
-5. Select **Bulk PDF Generate** or **Generate All**.
-6. Select a saved Word recruitment template in the generation dialog.
-7. Choose all, pending, or a list of application numbers, then generate.
-8. Preview, download, or print the call letters from the Candidate Database.
+For a Linux VM installation with PostgreSQL, Nginx, TLS, systemd, backups, and
+upgrade steps, follow [docs/PRODUCTION_DEPLOYMENT.md](docs/PRODUCTION_DEPLOYMENT.md).
 
-## Excel import format
+Production startup requires `DATABASE_URL`, a non-placeholder `JWT_SECRET`
+(at least 32 bytes), `ADMIN_EMAIL`, a non-placeholder `ADMIN_PASSWORD` (12 to
+72 bytes), and `CLIENT_URL` (one or more comma-separated HTTPS origins). The
+API binds to `127.0.0.1` by default in production. Put it behind a
+TLS-terminating reverse proxy; do not expose the API or PostgreSQL ports
+publicly.
 
-Required columns are typically:
+## Candidate import
+
+The import screen maps source columns to application fields. A typical source
+includes:
 
 | Application Number | Candidate Name | Email | Mobile Number | Position |
 | --- | --- | --- | --- | --- |
-| IIMM-JR-ASA-00003 | John Doe | john@example.com | 9876543210 | Junior Assistant (Admin) |
+| IIMM-JR-ASA-00003 | Example Candidate | candidate@example.com | 9876543210 | Junior Assistant (Admin) |
 
-Optional fields include Government Employee, Distance Education, CGPA, and Candidate Type. The import screen lets you map source columns before importing.
+Optional fields include Government Employee, Distance Education, CGPA, and
+Candidate Type. A sample CSV is available at
+[`client/public/candidate-upload-sample.csv`](client/public/candidate-upload-sample.csv).
 
-## Environment variables
+## Data and operations
 
-| Variable | Purpose |
-| --- | --- |
-| `DATABASE_URL` | PostgreSQL connection string |
-| `JWT_SECRET` | Token signing secret; required for authentication |
-| `JWT_EXPIRES_IN` | Token validity period, e.g. `7d` |
-| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | Initial administrator credentials |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` | SMTP settings if email delivery is enabled later |
-| `CLIENT_URL` | Browser origin, normally `http://localhost:5173` |
+- Database changes belong in `server/prisma/migrations`; production deploys
+  apply them with `prisma migrate deploy`.
+- Do not use `prisma migrate dev` against production.
+- Keep `server/.env`, database backups, `data/`, and `server/uploads/` out of
+  source control and restrict access to them.
+- SMTP is optional until email delivery is configured. Set and safely back up
+  `SENDER_ENC_KEY` before saving SMTP sender credentials; changing the key
+  makes previously stored credentials unreadable.
 
 ## Project layout
 
 ```text
 client/                 React application
-  src/pages/            Create Letter, Templates, Candidates, and lists
-  src/components/       Form, preview, layout, and UI components
-server/                 Express API
-  src/routes/           Authentication, letters, candidates, templates
-  prisma/               Prisma schema and database migrations
+server/                 Express API and Prisma schema/migrations
+server/uploads/         Persistent uploaded documents and photos
+data/                   Persistent encrypted SMTP sender settings
+docs/                   Operational documentation
 ```
-
-## Notes
-
-- The current Create Letter screen deliberately remains the template editor and preview screen.
-- Saved templates are scoped to the signed-in administrator.
-- Candidate removal deletes the candidate records and their generated-letter status. Generated PDF/DOCX files are temporary and are not retained.
-
-## License
 
 Internal use — IIM Mumbai HR Department.

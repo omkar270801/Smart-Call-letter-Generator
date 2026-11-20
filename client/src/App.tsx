@@ -1,16 +1,17 @@
+import { lazy, Suspense, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { DashboardLayout } from '@/components/layout/DashboardLayout';
-import { LoginPage } from '@/pages/LoginPage';
-import { CreateLetterPage } from '@/pages/CreateLetterPage';
-import { LettersListPage } from '@/pages/LettersListPage';
-import { TemplatesPage } from '@/pages/TemplatesPage';
-import { CandidatesPage } from '@/pages/CandidatesPage';
-import { SettingsPage } from '@/pages/SettingsPage';
-import { EmailDrafts } from '@/pages/EmailDrafts';
 import { useAppStore } from '@/store/useAppStore';
-import { useEffect } from 'react';
 import { authApi } from '@/lib/api';
+
+const LoginPage = lazy(() => import('@/pages/LoginPage').then(({ LoginPage }) => ({ default: LoginPage })));
+const CreateLetterPage = lazy(() => import('@/pages/CreateLetterPage').then(({ CreateLetterPage }) => ({ default: CreateLetterPage })));
+const LettersListPage = lazy(() => import('@/pages/LettersListPage').then(({ LettersListPage }) => ({ default: LettersListPage })));
+const TemplatesPage = lazy(() => import('@/pages/TemplatesPage').then(({ TemplatesPage }) => ({ default: TemplatesPage })));
+const CandidatesPage = lazy(() => import('@/pages/CandidatesPage').then(({ CandidatesPage }) => ({ default: CandidatesPage })));
+const SettingsPage = lazy(() => import('@/pages/SettingsPage').then(({ SettingsPage }) => ({ default: SettingsPage })));
+const EmailDrafts = lazy(() => import('@/pages/EmailDrafts').then(({ EmailDrafts }) => ({ default: EmailDrafts })));
 
 const queryClient = new QueryClient();
 
@@ -41,16 +42,18 @@ function AppRoutes() {
   }, [setUser]);
 
   return (
-    <Routes>
-      <Route path="/login" element={<LoginPage />} />  
-      <Route path="/" element={<ProtectedRoute><CreateLetterPage /></ProtectedRoute>} />
-      <Route path="/drafts" element={<ProtectedRoute><LettersListPage status="draft" title="Saved Drafts" /></ProtectedRoute>} />
-      <Route path="/templates" element={<ProtectedRoute><TemplatesPage /></ProtectedRoute>} />
-      <Route path="/candidates" element={<ProtectedRoute><CandidatesPage /></ProtectedRoute>} />
-      <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
-      <Route path="/email-drafts" element={<ProtectedRoute><EmailDrafts /></ProtectedRoute>} />
-      <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
+    <Suspense fallback={<div role="status" aria-live="polite">Loading page...</div>}>
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/" element={<ProtectedRoute><CreateLetterPage /></ProtectedRoute>} />
+        <Route path="/drafts" element={<ProtectedRoute><LettersListPage status="draft" title="Saved Drafts" /></ProtectedRoute>} />
+        <Route path="/templates" element={<ProtectedRoute><TemplatesPage /></ProtectedRoute>} />
+        <Route path="/candidates" element={<ProtectedRoute><CandidatesPage /></ProtectedRoute>} />
+        <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
+        <Route path="/email-drafts" element={<ProtectedRoute><EmailDrafts /></ProtectedRoute>} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </Suspense>
   );
 }
 

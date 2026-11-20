@@ -3,12 +3,12 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "dev": "concurrently \"cd server && .\\node_modules\\.bin\\ts-node-dev.cmd --respawn --transpile-only src/index.ts\" \"cd client && .\\node_modules\\.bin\\vite.cmd\"",
+    "dev": "concurrently -k -n api,web \"cd server && .\\node_modules\\.bin\\ts-node-dev.cmd --respawn --transpile-only src/index.ts\" \"cd client && .\\node_modules\\.bin\\vite.cmd\"",
     "dev:client": "cd client && .\\node_modules\\.bin\\vite.cmd",
     "dev:server": "cd server && .\\node_modules\\.bin\\ts-node-dev.cmd --respawn --transpile-only src/index.ts",
-    "build": "npm --prefix client run build && npm --prefix server run build",
-    "start": "cd server && npm start",
-    "start:prod": "npm --prefix server start"
+    "build": "cd client && .\\node_modules\\.bin\\tsc.cmd -b && .\\node_modules\\.bin\\vite.cmd build && cd ..\\server && .\\node_modules\\.bin\\tsc.cmd",
+    "start": "node .\\server\\dist\\index.js",
+    "start:prod": "node .\\server\\dist\\index.js"
   },
   "devDependencies": {
     "concurrently": "^9.1.2",
