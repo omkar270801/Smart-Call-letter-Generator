@@ -15,7 +15,6 @@ router.use(authMiddleware);
 
 const PLACEHOLDER_REGEX = /_{3,}|\{\{\s*TOTAL\s*\}\}/i;
 const dataDirectory = path.join(__dirname, '../../data');
-const draftPath = path.join(dataDirectory, 'template.json');
 const historyPath = path.join(dataDirectory, 'email-history.json');
 const maxUploadBytes = 10 * 1024 * 1024;
 const emailDocumentTypes: Record<string, string> = {
@@ -33,8 +32,6 @@ const emailDocumentTypes: Record<string, string> = {
   '.odp': 'application/vnd.oasis.opendocument.presentation',
   '.csv': 'text/csv',
 };
-const defaultDraft = `Dear Sir/Madam,\n\nThis is to inform that the monthly usage limit of the Tea Post card is ₹2,000/-. The unutilized amount is cumulative for a period of one year, up to 17.11.2026, subject to a maximum limit of ₹24,000/-.\n\nIt is further informed that any expenditure exceeding the cumulative limit of ₹24,000/- up to 17.11.2026 shall be borne by the respective faculty member. Your card usage as on 31.08.2026 is {{TOTAL}}.\n\nThis is for kind information, please.\n\nRegards,\nAdmin`;
-
 let legacyHistoryImported = false;
 
 async function importLegacyHistory(): Promise<void> {
@@ -432,6 +429,7 @@ router.post('/send', (req, res, next) => emailAttachmentUpload.single('attachmen
   }
 });
 
+<<<<<<< HEAD
 router.get('/template-draft', (_req, res) => {
   try {
     if (!fs.existsSync(draftPath)) return res.json({ draft: defaultDraft });
@@ -457,3 +455,6 @@ router.post('/template-draft', (req, res) => {
 });
 
 export default router;
+=======
+export default router;
+>>>>>>> 7a049fd (Update project)

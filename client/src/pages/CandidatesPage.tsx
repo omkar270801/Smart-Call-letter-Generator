@@ -7,7 +7,6 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { getFieldKeyForHeader, getSheetHeaders, getSheetRows, getWorkbookSheetNames, mapRows, remapAndSerialize, extractApplicationNumbers } from '@/lib/excel';
 import type { Candidate, LetterStatus } from '@/types';
 import { Label } from '@/components/ui/label';
-import { useAppStore } from '@/store/useAppStore';
 
 const candidateEmailDraft = `Dear Candidate,
 
@@ -69,11 +68,17 @@ function AttachmentList({ files, onRemove }: { files: File[]; onRemove: (index: 
 }
 
 export function CandidatesPage() {
-  const { activeTemplateId } = useAppStore();
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [search, setSearch] = useState('');
   const [positionFilter, setPositionFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
+  const [positionSummary, setPositionSummary] = useState<{
+    total: number;
+    generatedLetters: number;
+    pending: number;
+  } | null>(null);
+  const [positionSummaryLoading, setPositionSummaryLoading] = useState(false);
+  const [positionSummaryError, setPositionSummaryError] = useState('');
   const [uploading, setUploading] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [downloadingAll, setDownloadingAll] = useState(false);
@@ -83,6 +88,7 @@ export function CandidatesPage() {
   const [emailOpen, setEmailOpen] = useState(false);
   const [bulkEmailOpen, setBulkEmailOpen] = useState(false);
   const [resendingAll, setResendingAll] = useState(false);
+  const [resendingPosition, setResendingPosition] = useState('');
   const [sending, setSending] = useState(false);
   const [syllabusFiles, setSyllabusFiles] = useState<File[]>([]);
   const [senderEmail, setSenderEmail] = useState('Loading sender address...');
@@ -106,6 +112,36 @@ export function CandidatesPage() {
   useEffect(() => {
     loadCandidates();
   }, [loadCandidates]);
+
+  useEffect(() => {
+    if (!positionFilter) {
+      setPositionSummary(null);
+      setPositionSummaryLoading(false);
+      setPositionSummaryError('');
+      return;
+    }
+
+    let active = true;
+    setPositionSummary(null);
+    setPositionSummaryLoading(true);
+    setPositionSummaryError('');
+    candidatesApi.getPositionSummary(positionFilter)
+      .then((response) => {
+        if (active) setPositionSummary(response.data);
+      })
+      .catch((error: any) => {
+        if (active) {
+          setPositionSummaryError(error?.response?.data?.message || error?.message || 'Unable to load counts for this position.');
+        }
+      })
+      .finally(() => {
+        if (active) setPositionSummaryLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [candidates, positionFilter]);
 
   useEffect(() => {
     templatesApi.getAll().then((res) => setSavedTemplates(res.data)).catch(() => setSavedTemplates([]));
@@ -213,6 +249,28 @@ export function CandidatesPage() {
     }
   };
 
+  const handleDeletePositionCandidates = async () => {
+    const position = positionFilter.trim();
+    if (!position || !positionSummary || positionSummaryLoading || removingCandidates) return;
+
+    const confirmation = window.prompt(
+      `Permanently delete all ${positionSummary.total} candidate(s) for "${position}"? Type DELETE to continue.`
+    );
+    if (confirmation !== 'DELETE') return;
+
+    setRemovingCandidates(true);
+    try {
+      const response = await candidatesApi.deleteByPosition(position);
+      setCandidates((current) => current.filter((candidate) => candidate.position?.trim() !== position));
+      setPositionFilter('');
+      alert(response.data.message);
+    } catch (error: any) {
+      alert(error?.response?.data?.message || error?.message || 'Unable to delete candidates for this position.');
+    } finally {
+      setRemovingCandidates(false);
+    }
+  };
+
   const confirmMappingAndUpload = async () => {
     if (!pendingFile) {
       alert('No file selected');
@@ -271,10 +329,13 @@ export function CandidatesPage() {
   const [bulkGenScope, setBulkGenScope] = useState<'filtered' | 'uploaded'>('uploaded');
   const [appNumbersInput, setAppNumbersInput] = useState('');
   const [lastUploadedApplicationNumbers, setLastUploadedApplicationNumbers] = useState<string[]>([]);
-  useEffect(() => {
-    if (!activeTemplateId) return;
-    setSelectedTemplateId(activeTemplateId);
-  }, [activeTemplateId]);
+
+  const openGenerationDialog = (scope: 'filtered' | 'uploaded', applicationNumbers = '') => {
+    setSelectedTemplateId('');
+    setBulkGenScope(scope);
+    setAppNumbersInput(applicationNumbers);
+    setShowBulkGenDialog(true);
+  };
 
   const applySavedTemplate = (id: string) => {
     setSelectedTemplateId(id);
@@ -282,7 +343,7 @@ export function CandidatesPage() {
 
   const generateForApplications = async (appNos: string[]) => {
     if (appNos.length === 0) return;
-    const templateId = hasSelectedWordTemplate ? selectedTemplateId : wordTemplates[0]?.id;
+    const templateId = hasSelectedWordTemplate ? selectedTemplateId : '';
     if (!templateId) {
       alert('Select a saved Word template before generating letters.');
       return;
@@ -315,6 +376,7 @@ export function CandidatesPage() {
         return;
       }
       setAppNumbersInput(appNos.join(', '));
+      setSelectedTemplateId('');
       setBulkGenScope('filtered');
       setPendingFileForGen(file);
       setShowBulkGenDialog(true);
@@ -362,9 +424,7 @@ export function CandidatesPage() {
   const handlePreview = (c: Candidate) => {
     if (!c.callLetterGenerated) {
       if (confirm('No call letter generated yet. Generate one now?')) {
-        setShowBulkGenDialog(true);
-        setBulkGenScope('filtered');
-        setAppNumbersInput(c.applicationNumber);
+        openGenerationDialog('filtered', c.applicationNumber);
       }
       return;
     }
@@ -374,9 +434,7 @@ export function CandidatesPage() {
   const handleDownloadPDF = async (c: Candidate, openPreview = false) => {
     if (!c.callLetterGenerated) {
       if (confirm('No call letter generated yet. Generate one now?')) {
-        setShowBulkGenDialog(true);
-        setBulkGenScope('filtered');
-        setAppNumbersInput(c.applicationNumber);
+        openGenerationDialog('filtered', c.applicationNumber);
       }
       return;
     }
@@ -435,9 +493,7 @@ export function CandidatesPage() {
   const openEmailDialog = (c: Candidate) => {
     if (!c.callLetterGenerated) {
       if (confirm('No call letter generated yet. Generate one now?')) {
-        setShowBulkGenDialog(true);
-        setBulkGenScope('filtered');
-        setAppNumbersInput(c.applicationNumber);
+        openGenerationDialog('filtered', c.applicationNumber);
       }
       return;
     }
@@ -492,17 +548,22 @@ export function CandidatesPage() {
     () => candidates.filter((c) => Boolean(c.email) && c.callLetterGenerated),
     [candidates]
   );
+  const positionEmailCandidates = useMemo(
+    () => allEmailCandidates.filter((candidate) => candidate.position?.trim() === positionFilter),
+    [allEmailCandidates, positionFilter]
+  );
 
-  const openBulkEmailDialog = (resend = false) => {
-    const targetCandidates = resend ? allEmailCandidates : bulkCandidates;
+  const openBulkEmailDialog = (resend = false, position = '') => {
+    const targetCandidates = position ? positionEmailCandidates : resend ? allEmailCandidates : bulkCandidates;
     if (targetCandidates.length === 0) {
       alert('No generated candidates with email addresses are available to send.');
       return;
     }
 
     setResendingAll(resend);
+    setResendingPosition(position);
     setBulkEmailForm({
-      subject: 'Call Letter for the Associate Manager (Electrical) at IIM Mumbai',
+      subject: `Call Letter${position ? ` - ${position}` : ''} at IIM Mumbai`,
       text: candidateEmailDraft,
     });
     setSyllabusFiles([]);
@@ -510,7 +571,7 @@ export function CandidatesPage() {
   };
 
   const handleSendBulkEmail = async () => {
-    const targetCandidates = resendingAll ? allEmailCandidates : bulkCandidates;
+    const targetCandidates = resendingPosition ? positionEmailCandidates : resendingAll ? allEmailCandidates : bulkCandidates;
     if (targetCandidates.length === 0) return;
     setSending(true);
     try {
@@ -546,9 +607,7 @@ export function CandidatesPage() {
   };
 
   const handleGenerateOne = (c: Candidate) => {
-    setShowBulkGenDialog(true);
-    setBulkGenScope('filtered');
-    setAppNumbersInput(c.applicationNumber);
+    openGenerationDialog('filtered', c.applicationNumber);
   };
 
   const saveEdit = async () => {
@@ -612,6 +671,9 @@ export function CandidatesPage() {
   };
 
   const notGenCount = candidates.filter((c) => getCandidateStatus(c) === 'none').length;
+  const totalCandidateCount = positionFilter ? positionSummary?.total : candidates.length;
+  const generatedLetterCount = positionFilter ? positionSummary?.generatedLetters : generatedCount;
+  const pendingCandidateCount = positionFilter ? positionSummary?.pending : notGenCount;
 
   return (
     <div className="p-6 h-full overflow-y-auto">
@@ -637,6 +699,15 @@ export function CandidatesPage() {
               <Upload className="h-4 w-4" />
               Upload Excel
             </Button>
+            {positionFilter && <Button
+              variant="secondary"
+              onClick={() => openBulkEmailDialog(true, positionFilter)}
+              disabled={uploading || generating || positionEmailCandidates.length === 0}
+              className="gap-2"
+            >
+              <Mail className="h-4 w-4" />
+              Resend {positionFilter} ({positionEmailCandidates.length})
+            </Button>}
             <Button
               variant="destructive"
               onClick={handleRemoveExcelData}
@@ -683,7 +754,7 @@ export function CandidatesPage() {
               Resend All ({allEmailCandidates.length})
             </Button>
             <Button
-              onClick={() => { setShowBulkGenDialog(true); setBulkGenScope('uploaded'); }}
+              onClick={() => openGenerationDialog('uploaded')}
               disabled={uploading || generating || lastUploadedApplicationNumbers.length === 0}
               className="gap-2"
             >
@@ -739,20 +810,49 @@ export function CandidatesPage() {
         </div>
 
         <div className="px-6 py-3 border-b border-gray-200 bg-white">
-          <div className="flex gap-8 text-sm">
-            <div className="flex items-center gap-2">
-              <span className="text-gray-500">Total Candidates:</span>
-              <span className="font-semibold text-gray-900">{candidates.length}</span>
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center gap-8 text-sm">
+              {positionFilter && (
+                <div className="flex items-center gap-2">
+                  <span className="text-gray-500">Position:</span>
+                  <span className="font-semibold text-gray-900">{positionFilter}</span>
+                </div>
+              )}
+              <div className="flex items-center gap-2">
+                <span className="text-gray-500">Total Candidates:</span>
+                <span className="font-semibold text-gray-900">
+                  {positionFilter && positionSummaryLoading ? '…' : totalCandidateCount ?? '—'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-gray-500">Generated Letters:</span>
+                <span className="font-semibold text-green-700">
+                  {positionFilter && positionSummaryLoading ? '…' : generatedLetterCount ?? '—'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-gray-500">Pending:</span>
+                <span className="font-semibold text-amber-700">
+                  {positionFilter && positionSummaryLoading ? '…' : pendingCandidateCount ?? '—'}
+                </span>
+              </div>
             </div>
-            <div className="flex items-center gap-2">
-              <span className="text-gray-500">Generated Letters:</span>
-              <span className="font-semibold text-green-700">{generatedCount}</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-gray-500">Pending:</span>
-              <span className="font-semibold text-amber-700">{notGenCount}</span>
-            </div>
+            {positionFilter && (
+              <Button
+                variant="destructive"
+                size="sm"
+                onClick={handleDeletePositionCandidates}
+                disabled={!positionSummary || positionSummaryLoading || removingCandidates || positionSummary.total === 0}
+                className="gap-2"
+              >
+                {removingCandidates ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+                {removingCandidates ? 'Deleting…' : `Delete all for this position (${positionSummary?.total ?? '…'})`}
+              </Button>
+            )}
           </div>
+          {positionFilter && positionSummaryError && (
+            <p className="mt-2 text-sm text-destructive" role="alert">{positionSummaryError}</p>
+          )}
         </div>
 
         <div className="overflow-x-auto">
@@ -841,7 +941,7 @@ export function CandidatesPage() {
                             onClick={() => openEmailDialog(c)}
                           >
                             <Mail className="h-3.5 w-3.5" />
-                            Email
+                            {c.emailSent ? 'Resend' : 'Email'}
                           </Button>
                           <Button
                             variant="ghost"
@@ -1075,14 +1175,18 @@ export function CandidatesPage() {
       <Dialog open={bulkEmailOpen} onOpenChange={(v) => { if (!v && !sending) setBulkEmailOpen(false); }}>
         <DialogContent className="w-[calc(100vw-2rem)] max-w-3xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>{resendingAll ? 'Resend Email to All Candidates' : 'Send Email to All Candidates'}</DialogTitle>
+            <DialogTitle>{resendingPosition ? `Resend Call Letters - ${resendingPosition}` : resendingAll ? 'Resend Call Letters to All Candidates' : 'Send Call Letters to All Candidates'}</DialogTitle>
           </DialogHeader>
 
           <div className="space-y-4">
             <div className="rounded-md border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-700">
               Sending from: <span className="font-medium text-gray-900">{senderEmail}</span>
             </div>
-            {resendingAll ? (
+            {resendingPosition ? (
+              <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                Each candidate for {resendingPosition} will receive their own generated call letter PDF with this email ({positionEmailCandidates.length} recipient{positionEmailCandidates.length === 1 ? '' : 's'}).
+              </div>
+            ) : resendingAll ? (
               <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
                 This will send call letters to all {allEmailCandidates.length} generated candidate{allEmailCandidates.length === 1 ? '' : 's'} with an email address, including candidates previously marked as sent.
               </div>
@@ -1141,11 +1245,22 @@ export function CandidatesPage() {
             </div>
 
             <EmailPreview subject={bulkEmailForm.subject} text={bulkEmailForm.text} />
+            <div className="rounded-md border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-900">
+              Call letter attachment: each recipient automatically gets their own generated PDF. Any files you add above are extra shared attachments.
+            </div>
+            <details className="rounded-md border px-3 py-2 text-sm">
+              <summary className="cursor-pointer font-medium">Recipients ({(resendingPosition ? positionEmailCandidates : resendingAll ? allEmailCandidates : bulkCandidates).length})</summary>
+              <ul className="mt-2 max-h-32 space-y-1 overflow-y-auto text-muted-foreground">
+                {(resendingPosition ? positionEmailCandidates : resendingAll ? allEmailCandidates : bulkCandidates).map((candidate) => (
+                  <li key={candidate.applicationNumber}>{candidate.name || 'Candidate'} &lt;{candidate.email}&gt;</li>
+                ))}
+              </ul>
+            </details>
 
             <div className="sticky bottom-0 flex justify-end gap-2 border-t border-gray-200 bg-background pt-3">
               <Button variant="outline" onClick={() => setBulkEmailOpen(false)} disabled={sending}>Cancel</Button>
               <Button onClick={handleSendBulkEmail} disabled={sending || !bulkEmailForm.text.trim()}>
-                {sending ? 'Sending...' : resendingAll ? 'Resend to All' : 'Send to All'}
+                {sending ? 'Sending...' : resendingPosition ? 'Resend Call Letters' : resendingAll ? 'Resend to All' : 'Send to All'}
               </Button>
             </div>
           </div>
@@ -1155,12 +1270,15 @@ export function CandidatesPage() {
       <Dialog open={emailOpen} onOpenChange={(v) => { if (!v && !sending) setEmailOpen(false); }}>
         <DialogContent className="w-[calc(100vw-2rem)] max-w-3xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>Send Call Letter Email</DialogTitle>
+            <DialogTitle>{selectedCandidate?.emailSent ? 'Resend Call Letter Email' : 'Send Call Letter Email'}</DialogTitle>
           </DialogHeader>
 
           <div className="space-y-4">
             <div className="rounded-md border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-700">
               Sending from: <span className="font-medium text-gray-900">{senderEmail}</span>
+            </div>
+            <div className="rounded-md border border-blue-100 bg-blue-50 px-3 py-2 text-sm text-blue-900">
+              Preview recipient: <span className="font-medium">{selectedCandidate?.name || 'Candidate'} &lt;{emailForm.to}&gt;</span>
             </div>
             <div className="space-y-2">
               <Label>To</Label>
@@ -1224,7 +1342,7 @@ export function CandidatesPage() {
                 Cancel
               </Button>
               <Button onClick={handleSendEmail} disabled={sending || !emailForm.to || !emailForm.text.trim()}>
-                {sending ? 'Sending...' : 'Send Email'}
+                {sending ? 'Sending...' : selectedCandidate?.emailSent ? 'Resend Email' : 'Send Email'}
               </Button>
             </div>
           </div>

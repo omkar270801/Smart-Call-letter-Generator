@@ -131,6 +131,33 @@ router.get('/', async (req: AuthRequest, res: Response) => {
   }
 });
 
+router.get('/position-summary', async (req: AuthRequest, res: Response) => {
+  try {
+    const position = typeof req.query.position === 'string' ? req.query.position.trim() : '';
+    if (!position) {
+      return res.status(400).json({ message: 'A position is required.' });
+    }
+
+    const [total, generatedLetters, pending] = await prisma.$transaction([
+      prisma.candidate.count({ where: { position } }),
+      prisma.candidate.count({
+        where: {
+          position,
+          OR: [{ callLetterGenerated: true }, { emailSent: true }],
+        },
+      }),
+      prisma.candidate.count({
+        where: { position, callLetterGenerated: false, emailSent: false },
+      }),
+    ]);
+
+    return res.json({ position, total, generatedLetters, pending });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: 'Failed to load position counts.' });
+  }
+});
+
 router.post('/', async (req: AuthRequest, res: Response) => {
   try {
     const { id: _id, _id: _legacyId, callLetterGenerated: _generated, callLetterTemplateId: _templateId, emailSent: _emailSent, createdAt: _createdAt, updatedAt: _updatedAt, ...input } = req.body || {};
@@ -164,6 +191,25 @@ router.delete('/', async (_req: AuthRequest, res: Response) => {
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Failed to remove candidate records' });
+  }
+});
+
+router.delete('/by-position', async (req: AuthRequest, res: Response) => {
+  try {
+    const position = typeof req.query.position === 'string' ? req.query.position.trim() : '';
+    if (!position) {
+      return res.status(400).json({ message: 'A position is required.' });
+    }
+
+    const deleted = await prisma.candidate.deleteMany({ where: { position } });
+    return res.json({
+      message: `${deleted.count} candidate record(s) for ${position} removed.`,
+      count: deleted.count,
+      position,
+    });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: 'Failed to remove candidates for this position.' });
   }
 });
 

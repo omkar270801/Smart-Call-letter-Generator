@@ -1,5 +1,5 @@
 generator client {
-  provider = "prisma-client-js"
+  provider   = "prisma-client-js"
   engineType = "binary"
 }
 
@@ -17,24 +17,26 @@ model User {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  letters CallLetter[]
-  templates RecruitmentTemplate[]
+  letters            CallLetter[]
+  templates          RecruitmentTemplate[]
+  connectedMailboxes ConnectedMailbox[]
+  emailAuditLogs     EmailAuditLog[]
 }
 
 model RecruitmentTemplate {
-  id        String   @id @default(cuid())
-  name      String
-  description String?
-  type      String   @default("APPLICATION")
-  position  String?
+  id           String   @id @default(cuid())
+  name         String
+  description  String?
+  type         String   @default("APPLICATION")
+  position     String?
   documentPath String?
-  fieldMapping Json @default("{}")
-  templateData Json @default("{}")
-  config    Json
-  createdBy String
-  user      User     @relation(fields: [createdBy], references: [id], onDelete: Cascade)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  fieldMapping Json     @default("{}")
+  templateData Json     @default("{}")
+  config       Json
+  createdBy    String
+  user         User     @relation(fields: [createdBy], references: [id], onDelete: Cascade)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
   @@index([createdBy])
 }
@@ -55,6 +57,10 @@ model Candidate {
   callLetterTemplateId String?
   createdAt            DateTime @default(now())
   updatedAt            DateTime @updatedAt
+
+  emailConversations EmailConversation[]
+  emailMessages      EmailMessage[]
+  callLetters        CallLetter[]
 }
 
 model CallLetter {
@@ -98,7 +104,133 @@ model CallLetter {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  emailConversations EmailConversation[]
+  emailMessages      EmailMessage[]
+  candidate          Candidate?          @relation(fields: [candidateId], references: [id], onDelete: SetNull)
+
   @@index([createdBy])
   @@index([templateId])
   @@index([candidateId])
+}
+
+model ConnectedMailbox {
+  id                    String   @id @default(cuid())
+  address               String   @unique
+  displayName           String?
+  tenantId              String
+  connectedBy           String
+  encryptedAccessToken  String
+  encryptedRefreshToken String
+  accessTokenExpiresAt  DateTime
+  connectedAt           DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  user          User                @relation(fields: [connectedBy], references: [id], onDelete: Cascade)
+  conversations EmailConversation[]
+  messages      EmailMessage[]
+  syncStates    EmailSyncState[]
+
+  @@index([connectedBy])
+}
+
+model EmailConversation {
+  id                  String    @id @default(cuid())
+  mailboxId           String?
+  graphConversationId String?
+  subject             String
+  candidateId         String?
+  callLetterId        String?
+  lastMessageAt       DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  mailbox    ConnectedMailbox? @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
+  candidate  Candidate?        @relation(fields: [candidateId], references: [id], onDelete: SetNull)
+  callLetter CallLetter?       @relation(fields: [callLetterId], references: [id], onDelete: SetNull)
+  messages   EmailMessage[]
+
+  @@unique([mailboxId, graphConversationId])
+  @@index([candidateId])
+  @@index([callLetterId])
+  @@index([lastMessageAt])
+}
+
+model EmailMessage {
+  id                   String    @id @default(cuid())
+  mailboxId            String?
+  conversationRecordId String?
+  graphMessageId       String?   @unique
+  graphConversationId  String?
+  internetMessageId    String?
+  inReplyTo            String?
+  references           String?
+  folder               String
+  source               String    @default("GRAPH")
+  senderName           String?
+  senderEmail          String?
+  toRecipients         Json      @default("[]")
+  ccRecipients         Json      @default("[]")
+  subject              String
+  bodyPreview          String    @default("")
+  receivedDateTime     DateTime?
+  sentDateTime         DateTime?
+  isRead               Boolean   @default(false)
+  isStarred            Boolean   @default(false)
+  hasAttachments       Boolean   @default(false)
+  candidateId          String?
+  callLetterId         String?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  mailbox      ConnectedMailbox?  @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
+  conversation EmailConversation? @relation(fields: [conversationRecordId], references: [id], onDelete: SetNull)
+  candidate    Candidate?         @relation(fields: [candidateId], references: [id], onDelete: SetNull)
+  callLetter   CallLetter?        @relation(fields: [callLetterId], references: [id], onDelete: SetNull)
+  attachments  EmailAttachment[]
+
+  @@index([mailboxId, folder, receivedDateTime])
+  @@index([graphConversationId])
+  @@index([internetMessageId])
+  @@index([candidateId])
+  @@index([callLetterId])
+}
+
+model EmailAttachment {
+  id                String   @id @default(cuid())
+  messageId         String
+  graphAttachmentId String
+  name              String
+  contentType       String   @default("application/octet-stream")
+  size              Int      @default(0)
+  isInline          Boolean  @default(false)
+  createdAt         DateTime @default(now())
+
+  message EmailMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, graphAttachmentId])
+}
+
+model EmailSyncState {
+  id           String    @id @default(cuid())
+  mailboxId    String
+  folder       String
+  deltaLink    String?
+  lastSyncedAt DateTime?
+  updatedAt    DateTime  @updatedAt
+
+  mailbox ConnectedMailbox @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
+
+  @@unique([mailboxId, folder])
+}
+
+model EmailAuditLog {
+  id        String   @id @default(cuid())
+  userId    String
+  action    String
+  messageId String?
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
 }

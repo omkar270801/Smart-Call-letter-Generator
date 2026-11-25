@@ -74,10 +74,12 @@ export const lettersApi = {
 
 export const candidatesApi = {
   getAll: (params?: Record<string, string>) => api.get('/candidates', { params }),
+  getPositionSummary: (position: string) => api.get('/candidates/position-summary', { params: { position } }),
   create: (data: unknown) => api.post('/candidates', data),
   update: (id: string, data: unknown) => api.put(`/candidates/${id}`, data),
   delete: (id: string) => api.delete(`/candidates/${id}`),
   deleteAll: () => api.delete('/candidates'),
+  deleteByPosition: (position: string) => api.delete('/candidates/by-position', { params: { position } }),
   bulkUpload: (file: File, positionOverride?: string) => {
     const formData = new FormData();
     formData.append('file', file);
