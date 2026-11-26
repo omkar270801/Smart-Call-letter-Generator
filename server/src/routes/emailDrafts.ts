@@ -16,6 +16,8 @@ router.use(authMiddleware);
 const PLACEHOLDER_REGEX = /_{3,}|\{\{\s*TOTAL\s*\}\}/i;
 const dataDirectory = path.join(__dirname, '../../data');
 const historyPath = path.join(dataDirectory, 'email-history.json');
+const draftPath = path.join(dataDirectory, 'email-draft.json');
+const defaultDraft = 'Dear {{name}},\n\nYour tea post card usage total is {{TOTAL}}.\n\nRegards';
 const maxUploadBytes = 10 * 1024 * 1024;
 const emailDocumentTypes: Record<string, string> = {
   '.pdf': 'application/pdf',
@@ -118,10 +120,10 @@ function validateTemplate(value: unknown): string {
   return sanitizeHtml(value);
 }
 
-function renderRecipient(template: string, total: number): string {
+function renderRecipient(template: string, total: number, name = ''): string {
   const amount = `₹${total.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}/-`;
   const replacement = `<strong>${escapeHtml(amount)}</strong>`;
-  let html = template;
+  let html = template.replace(/\{\{\s*name\s*\}\}/gi, escapeHtml(name));
   while (hasPlaceholder(html)) html = html.replace(PLACEHOLDER_REGEX, replacement);
   return html;
 }
@@ -221,7 +223,7 @@ router.post('/preview', (req, res) => {
     const recipients = validateRecipients(req.body?.recipients);
     return res.json({
       hasPlaceholder: hasPlaceholder(templateHtml),
-      recipients: recipients.map((recipient) => ({ ...recipient, html: renderRecipient(templateHtml, recipient.total) })),
+      recipients: recipients.map((recipient) => ({ ...recipient, html: renderRecipient(templateHtml, recipient.total, recipient.name) })),
     });
   } catch (error) {
     return fail(res, error, 'Could not create the email preview.');
@@ -384,7 +386,7 @@ router.post('/send', (req, res, next) => emailAttachmentUpload.single('attachmen
             from: { name: sender.name, address: sender.user },
             to: recipient.email,
             subject: subject.trim(),
-            html: renderRecipient(templateHtml, recipient.total),
+            html: renderRecipient(templateHtml, recipient.total, recipient.name),
             ...(uploadedAttachment && attachment ? {
               attachments: [{ filename: attachment.fileName, content: uploadedAttachment.buffer, contentType: attachment.contentType }],
             } : {}),
@@ -429,7 +431,6 @@ router.post('/send', (req, res, next) => emailAttachmentUpload.single('attachmen
   }
 });
 
-<<<<<<< HEAD
 router.get('/template-draft', (_req, res) => {
   try {
     if (!fs.existsSync(draftPath)) return res.json({ draft: defaultDraft });
@@ -455,6 +456,3 @@ router.post('/template-draft', (req, res) => {
 });
 
 export default router;
-=======
-export default router;
->>>>>>> 7a049fd (Update project)

@@ -9,6 +9,7 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { prisma } from './prisma';
 import { resolveTemplatePath } from './templatePath';
+import { normalizeApplicationNumberPlaceholder, normalizeCandidatePlaceholders } from './wordTemplate';
 import type { Candidate } from '@prisma/client';
 const execFileAsync = promisify(execFile);
 
@@ -361,6 +362,137 @@ ${htmlContent}
   }
 }
 
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatList(values: unknown[], conjunction: string): string {
+  const items = values.map((value) => String(value ?? '').trim().toLowerCase()).filter(Boolean);
+  if (items.length === 0) return '';
+  if (items.length === 1) return items[0];
+  if (items.length === 2) return `${items[0]} ${conjunction} ${items[1]}`;
+  return `${items.slice(0, -1).join(', ')} ${conjunction} ${items[items.length - 1]}`;
+}
+
+const applicationParagraphs = [
+  ['subjectToEligibility', 'The {{selectionProcessText}} is completely <strong>provisional</strong> and subject to fulfilment of all requirements of eligibility, experience and other terms and conditions as per IIM ACT &amp; STATUTES/GOI Norms currently applicable.'],
+  ['selfAttestedCopies', 'You are requested to bring this call letter along with self-attested copies of all relevant documents, including {{documentsList}}, as well as the original identity proof for verification at the time of the {{selectionProcessShort}}. The documents should be arranged strictly as per the checklist attached. In case any required document is not produced or is found incomplete, the candidature will not be considered for the selection process. Your cooperation in this regard is highly appreciated.'],
+  ['originalDocumentsRequired', 'You are provisionally eligible for the position, subject to verification of documents. In case you are found ineligible during document verification, your candidature shall be treated as null and void.'],
+  ['nocRequired', 'If you are currently working in Govt./Autonomous Bodies, and not applied through proper channel, in such case you are required to produce "No Objection Certificate" from your current employer at the time of written test. Otherwise, your candidature will not be considered further.'],
+  ['distanceEducationClause', 'In case, you have acquired any educational qualification through Distance Education, you must submit evidence in support of such course/programme that it was <strong>recognized</strong> through Distance Education Council (DEC), Govt. of India.'],
+  ['cgpaConversionClause', 'If grading (CGPA etc.) is awarded in any examination, equivalent marks and percentage is to be submitted at the time of document verification along with proof of conversion formula.'],
+  ['experienceCertificateClause', 'The experience certificate should contain the designation, post, pay level, nature of appointment, duration of service and brief job profile.'],
+  ['computerSkillTestQualifying', 'The Computer-Based Skill Test shall be qualifying in nature, and candidates will be required to secure the minimum qualifying marks as prescribed by the Institute.'],
+  ['finalSelectionClause', 'The final selection will be based on the combined performance in the written test and post-related Viva, subject to qualifying the computer based skill test'],
+  ['noTADA', 'No TA/DA will be provided for attending the selection process.'],
+  ['attendanceConfirmation', 'You may confirm your acceptance for attending the selection process by e-mail to <a href="mailto:{{email}}">{{email}}</a> at the earliest.'],
+  ['canvassingDisqualification', 'Canvassing in any form by any candidate will lead to disqualification of candidature of such candidate.'],
+  ['attendanceConfirmation', 'Please confirm your attendance for examination, in response to this email, by {{attendanceDeadline}}.'],
+] as const;
+
+function renderApplicationTemplateHtml(candidate: Candidate, config: Record<string, any>): string {
+  const selectionProcess = Array.isArray(config.selectionProcess) ? config.selectionProcess : [];
+  const requiredDocuments = Array.isArray(config.requiredDocuments) ? config.requiredDocuments : [];
+  const customDocuments = Array.isArray(config.customDocuments) ? config.customDocuments : [];
+  const values: Record<string, string> = {
+    candidateName: escapeHtml(candidate.name || ''),
+    applicationNumber: escapeHtml(candidate.applicationNumber || ''),
+    position: escapeHtml(candidate.position || config.position || ''),
+    reportingLocation: escapeHtml(config.reportingLocation),
+    advertisementNumber: escapeHtml(config.advertisementNumber),
+    advertisementDate: escapeHtml(config.advertisementDate),
+    invitationDate: escapeHtml(config.invitationDate),
+    invitationDay: escapeHtml(config.invitationDay),
+    reportingTime: escapeHtml(config.reportingTime),
+    venue: escapeHtml(config.venue),
+    officerDesignation: escapeHtml(config.officerDesignation),
+    email: escapeHtml(config.email),
+    attendanceDeadline: escapeHtml(config.attendanceDeadline),
+    selectionProcessText: escapeHtml(formatList(selectionProcess, '&')),
+    selectionProcessShort: escapeHtml(formatList(selectionProcess, '&')),
+    documentsList: escapeHtml(formatList([...requiredDocuments, ...customDocuments], 'and')),
+  };
+  const replaceVars = (text: string) => text.replace(/\{\{(\w+)\}\}/g, (_match, key) => values[key] ?? '');
+  const toggles = { ...(config.clauseToggles || {}) };
+  if (candidate.isGovernmentEmployee) toggles.nocRequired = true;
+  if (candidate.hasDistanceEducation) toggles.distanceEducationClause = true;
+  if (candidate.hasCGPA) toggles.cgpaConversionClause = true;
+  const overrides = config.paragraphOverrides && typeof config.paragraphOverrides === 'object' ? config.paragraphOverrides : {};
+  const paragraphs = applicationParagraphs.map(([clauseId, content], index) => ({
+    id: `para${index + 2}`,
+    clauseId,
+    content,
+  })).filter(({ clauseId, id, content }) => {
+    if (clauseId === 'experienceCertificateClause' && candidate.candidateType === 'fresher') return false;
+    return toggles[clauseId] !== false && (overrides[id] || content);
+  }).map(({ clauseId, id, content }) => {
+    const override = overrides[id];
+    return `<li${clauseId === 'subjectToEligibility' ? ' class="bold-provisional"' : ''}>${replaceVars(String(override || content))}</li>`;
+  }).join('');
+  const invitation = `${values.invitationDate}${values.invitationDay ? ` (${values.invitationDay})` : ''}`;
+  return `<div class="call-letter-page">
+    <p class="letter-greeting">Dear ${values.candidateName || 'Applicant'},</p>
+    <ol class="numbered-list" start="1"><li>With reference to your application for the position of <strong>${values.position}</strong> at ${values.reportingLocation} in response to the Institute Advertisement No. <strong>${values.advertisementNumber} dated ${values.advertisementDate}</strong>, you are requested to appear for a ${values.selectionProcessText || 'selection process'} as per the following schedule:</li></ol>
+    <p>&nbsp;</p>
+    <table class="details-table"><tbody>
+      <tr><td class="label-cell">Application No.</td><td class="value-cell">${values.applicationNumber}</td><td class="photo-cell" rowspan="4"><div class="photo-placeholder"><span>Affix your recent<br/>colour passport size<br/>photograph<br/>(35 mm x 45 mm)</span></div></td></tr>
+      <tr><td class="label-cell">Date of Invitation</td><td class="value-cell">${invitation}</td></tr>
+      <tr><td class="label-cell">Reporting Time</td><td class="value-cell">${values.reportingTime}</td></tr>
+      <tr><td class="label-cell">Venue for reporting</td><td class="value-cell">${values.venue}, ${values.reportingLocation}</td></tr>
+    </tbody></table>
+    <p>&nbsp;</p>
+    <ol class="numbered-list" start="2">${paragraphs}</ol>
+    <div class="signature-block"><p>Yours sincerely,</p><p class="sd-line">-SD-</p><p class="officer-designation">${values.officerDesignation}</p></div>
+  </div>`;
+}
+
+async function renderHtmlToPdf(htmlContent: string): Promise<Buffer> {
+  const tempDir = path.join(os.tmpdir(), 'call-letter-generator');
+  fs.mkdirSync(tempDir, { recursive: true });
+  const pdfPath = path.join(tempDir, `${randomUUID()}.pdf`);
+  const htmlDoc = `<!doctype html><html><head><meta charset="utf-8"><style>
+    @page { size: A4; margin: 0; }
+    html, body { margin: 0; padding: 0; background: #fff; color: #000; font-family: 'Times New Roman', Times, serif; font-size: 12pt; line-height: 1.15; }
+    .call-letter-page { box-sizing: border-box; width: 210mm; min-height: 297mm; padding: 25.4mm 20.8mm 25.4mm 30mm; position: relative; background: #fff; }
+    .letter-greeting { margin: 0 0 8pt; }
+    .numbered-list { list-style: decimal; padding-left: .49in; margin: 0; }
+    .numbered-list > li { margin: 0; text-align: justify; }
+    .call-letter-page strong { font-weight: bold; }
+    .details-table { width: 100%; border-collapse: collapse; margin: 12pt 0; table-layout: fixed; }
+    .details-table tr { height: 13mm; }
+    .details-table td { border: 1px solid #000; padding: 4pt 8pt; vertical-align: middle; font-size: 12pt; }
+    .details-table .label-cell { width: 28%; font-weight: bold; }
+    .details-table .value-cell { width: 38%; font-weight: bold; }
+    .details-table .photo-cell { width: 34%; text-align: center; vertical-align: middle; font-size: 12pt; font-weight: normal; }
+    .photo-placeholder { box-sizing: border-box; width: 35mm; height: 45mm; border: 1px dashed #999; margin: 4pt auto; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+    .photo-placeholder span { font-size: 10pt; padding: 8px; text-align: center; }
+    .signature-block { margin-top: 18pt; text-align: right; }
+    .signature-block p { margin: 0; }
+    .signature-block .sd-line { padding-right: 72pt; margin: 12pt 0 4pt; }
+    .signature-block .officer-designation { font-weight: bold; }
+  </style></head><body>${htmlContent}</body></html>`;
+  const executablePath = getBrowserExecutablePath();
+  const launchOptions: any = { headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox'] };
+  if (executablePath) launchOptions.executablePath = executablePath;
+  const browser = await puppeteer.launch({ ...launchOptions, timeout: 60000 });
+  try {
+    const page = await browser.newPage();
+    await page.setViewport({ width: 794, height: 1123, deviceScaleFactor: 1 });
+    await page.setContent(htmlDoc, { waitUntil: 'load', timeout: 60000 });
+    await page.emulateMediaType('print');
+    await page.pdf({ path: pdfPath, printBackground: true, preferCSSPageSize: true });
+    return fs.readFileSync(pdfPath);
+  } finally {
+    await browser.close();
+    try { fs.unlinkSync(pdfPath); } catch {}
+  }
+}
+
 async function renderCandidateDocx(candidate: Candidate, templateId: string, userId: string): Promise<Buffer> {
   const savedTemplate = await prisma.recruitmentTemplate.findFirst({ where: { id: templateId, createdBy: userId } });
   if (!savedTemplate) throw new Error('Template not found');
@@ -389,7 +521,9 @@ async function renderCandidateDocx(candidate: Candidate, templateId: string, use
     ...Object.fromEntries(Object.entries(fieldMapping).map(([placeholder, source]) => [placeholder, renderString(sourceValues[source])])),
     ...Object.fromEntries(Object.entries(candidateValues).map(([key, value]) => [key, renderString(value)])),
   };
-  const doc = new Docxtemplater(new PizZip(fs.readFileSync(sourcePath)), {
+  const normalizedTemplate = normalizeApplicationNumberPlaceholder(fs.readFileSync(sourcePath));
+  const candidateTemplate = normalizeCandidatePlaceholders(normalizedTemplate.buffer);
+  const doc = new Docxtemplater(new PizZip(candidateTemplate), {
     paragraphLoop: true,
     linebreaks: true,
     delimiters: { start: '{{', end: '}}' },
@@ -403,6 +537,15 @@ export async function generateCandidatePdfBuffer(applicationNumber: string, user
   const candidate = await prisma.candidate.findUnique({ where: { applicationNumber } }) as
     (Candidate & { callLetterGenerated: boolean; callLetterTemplateId: string | null }) | null;
   if (!candidate?.callLetterGenerated || !candidate.callLetterTemplateId) throw new Error('Generate the call letter from the Candidate Database first.');
+
+  const savedTemplate = await prisma.recruitmentTemplate.findFirst({
+    where: { id: candidate.callLetterTemplateId, createdBy: userId },
+  });
+  if (!savedTemplate) throw new Error('Template not found');
+  const templateData = (savedTemplate.templateData || {}) as Record<string, any>;
+  if (templateData.__applicationPreview || savedTemplate.documentPath?.endsWith('-application-template.docx')) {
+    return renderHtmlToPdf(renderApplicationTemplateHtml(candidate, templateData));
+  }
 
   const docxBuffer = await renderCandidateDocx(candidate, candidate.callLetterTemplateId, userId);
   const tempDir = path.join(os.tmpdir(), 'call-letter-generator');

@@ -18,6 +18,70 @@ const documentDir = path.join(__dirname, '../../uploads/templates');
 
 fs.mkdirSync(documentDir, { recursive: true });
 
+function escapeXml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function plainText(value: unknown): string {
+  if (Array.isArray(value)) return value.map((item) => plainText(item)).filter(Boolean).join(', ');
+  if (value && typeof value === 'object') return Object.values(value as Record<string, unknown>).map(plainText).filter(Boolean).join(' ');
+  return String(value ?? '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+}
+
+function createApplicationWordTemplate(config: Record<string, unknown>): Buffer {
+  const lines: Array<{ text: string; bold?: boolean }> = [
+    { text: 'INDIAN INSTITUTE OF MANAGEMENT MUMBAI', bold: true },
+    { text: 'CALL LETTER', bold: true },
+    { text: '' },
+    { text: 'Candidate Name: {{candidateName}}' },
+    { text: 'Application Number: {{applicationNumber}}' },
+  ];
+  const fields: Array<[string, string]> = [
+    ['Position', 'position'],
+    ['Advertisement Number', 'advertisementNumber'],
+    ['Advertisement Date', 'advertisementDate'],
+    ['Invitation Date', 'invitationDate'],
+    ['Invitation Day', 'invitationDay'],
+    ['Reporting Time', 'reportingTime'],
+    ['Reporting Location', 'reportingLocation'],
+    ['Venue', 'venue'],
+    ['Officer Name', 'officerName'],
+    ['Officer Designation', 'officerDesignation'],
+    ['Attendance Deadline', 'attendanceDeadline'],
+    ['Contact Email', 'email'],
+    ['Selection Process', 'selectionProcess'],
+    ['Required Documents', 'requiredDocuments'],
+  ];
+  for (const [label, key] of fields) {
+    const value = plainText(config[key]);
+    if (value) lines.push({ text: `${label}: ${value}` });
+  }
+  const paragraphOverrides = config.paragraphOverrides;
+  if (paragraphOverrides && typeof paragraphOverrides === 'object') {
+    for (const value of Object.values(paragraphOverrides as Record<string, unknown>)) {
+      const text = plainText(value);
+      if (text) lines.push({ text });
+    }
+  }
+
+  const body = lines.map(({ text, bold }) => `<w:p><w:r>${bold ? '<w:rPr><w:b/></w:rPr>' : ''}<w:t xml:space="preserve">${escapeXml(text)}</w:t></w:r></w:p>`).join('');
+  const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134"/></w:sectPr></w:body></w:document>`;
+  const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:style></w:styles>`;
+  const zip = new PizZip();
+  zip.file('[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>`);
+  zip.file('_rels/.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`);
+  zip.file('word/_rels/document.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`);
+  zip.file('word/document.xml', documentXml);
+  zip.file('word/styles.xml', stylesXml);
+  return zip.generate({ type: 'nodebuffer', compression: 'DEFLATE' });
+}
+
 const wordUpload = multer({
   storage: multer.diskStorage({
     destination: (_req, _file, cb) => {
@@ -92,6 +156,13 @@ const FIELD_OPTIONS = [
   'requiredDocuments',
 ];
 
+function inferCandidateField(placeholder: string): string {
+  const normalized = placeholder.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (['candidatename', 'name'].includes(normalized)) return 'candidateName';
+  if (['applicationno', 'applicationnumber', 'appno', 'registrationno', 'registrationnumber'].includes(normalized)) return 'applicationNumber';
+  return '';
+}
+
 function detectPlaceholders(docxBuffer: Buffer): string[] {
   const zip = new PizZip(docxBuffer);
 
@@ -155,7 +226,7 @@ router.post(
         suggestedMapping: Object.fromEntries(
           placeholders.map((field) => [
             field,
-            FIELD_OPTIONS.includes(field) ? field : '',
+            FIELD_OPTIONS.includes(field) ? field : inferCandidateField(field),
           ])
         ),
       };
@@ -173,7 +244,7 @@ router.post(
               placeholder,
               FIELD_OPTIONS.includes(placeholder)
                 ? placeholder
-                : '',
+                : inferCandidateField(placeholder),
             ])
           );
 
@@ -426,6 +497,18 @@ router.post(
         });
       }
 
+      const applicationConfig = config && typeof config === 'object'
+        ? config as Record<string, unknown>
+        : {};
+      const generatedDocumentPath = !isWordTemplate
+        ? `/uploads/templates/${randomUUID()}-application-template.docx`
+        : null;
+      if (generatedDocumentPath) {
+        const generatedPath = resolveTemplatePath(generatedDocumentPath);
+        if (!generatedPath) throw new Error('Unable to create the generated Word template.');
+        fs.writeFileSync(generatedPath, createApplicationWordTemplate(applicationConfig));
+      }
+
       const template =
         await prisma.recruitmentTemplate.create({
           data: {
@@ -441,19 +524,14 @@ router.post(
                 ? description
                 : null,
 
-            type: isWordTemplate
-              ? 'WORD'
-              : 'APPLICATION',
+            type: 'WORD',
 
             position:
               typeof position === 'string'
                 ? position
                 : null,
 
-            documentPath:
-              typeof documentPath === 'string'
-                ? documentPath
-                : null,
+            documentPath: isWordTemplate ? documentPath : generatedDocumentPath,
 
             fieldMapping:
               fieldMapping &&
@@ -461,11 +539,9 @@ router.post(
                 ? fieldMapping
                 : {},
 
-            templateData:
-              templateData &&
-              typeof templateData === 'object'
-                ? templateData
-                : {},
+            templateData: isWordTemplate
+              ? templateData && typeof templateData === 'object' ? templateData : {}
+              : { ...applicationConfig, __applicationPreview: true },
 
             createdBy: req.userId as string,
           },
@@ -484,6 +560,40 @@ router.post(
 /* =========================
    UPDATE TEMPLATE
 ========================= */
+
+router.post(
+  '/:id/convert-to-word',
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const existing = await prisma.recruitmentTemplate.findFirst({
+        where: { id: String(req.params.id), createdBy: req.userId as string },
+      });
+      if (!existing) return res.status(404).json({ message: 'Template not found' });
+      if (existing.type === 'WORD' && existing.documentPath) return res.json(existing);
+
+      const documentPath = `/uploads/templates/${randomUUID()}-application-template.docx`;
+      const filePath = resolveTemplatePath(documentPath);
+      if (!filePath) throw new Error('Unable to create the generated Word template.');
+      const config = existing.config && typeof existing.config === 'object'
+        ? existing.config as Record<string, unknown>
+        : {};
+      fs.writeFileSync(filePath, createApplicationWordTemplate(config));
+
+      const template = await prisma.recruitmentTemplate.update({
+        where: { id: existing.id },
+        data: {
+          type: 'WORD',
+          documentPath,
+          templateData: { ...config, __applicationPreview: true } as any,
+          fieldMapping: { candidateName: 'candidateName', applicationNumber: 'applicationNumber' },
+        },
+      });
+      return res.json(template);
+    } catch (error) {
+      return res.status(500).json({ message: 'Failed to convert template to Word', error: (error as Error).message });
+    }
+  },
+);
 
 router.put(
   '/:id',

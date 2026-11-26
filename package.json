@@ -6,7 +6,7 @@
     "dev": "concurrently -k -n api,web \"cd server && .\\node_modules\\.bin\\ts-node-dev.cmd --respawn --transpile-only src/index.ts\" \"cd client && .\\node_modules\\.bin\\vite.cmd\"",
     "dev:client": "cd client && .\\node_modules\\.bin\\vite.cmd",
     "dev:server": "cd server && .\\node_modules\\.bin\\ts-node-dev.cmd --respawn --transpile-only src/index.ts",
-    "build": "cd client && .\\node_modules\\.bin\\tsc.cmd -b && .\\node_modules\\.bin\\vite.cmd build && cd ..\\server && .\\node_modules\\.bin\\tsc.cmd",
+    "build": "cd client && .\\node_modules\\.bin\\tsc.cmd -b && .\\node_modules\\.bin\\vite.cmd build && cd ..\\server && .\\node_modules\\.bin\\prisma.cmd generate && .\\node_modules\\.bin\\tsc.cmd",
     "start": "node .\\server\\dist\\index.js",
     "start:prod": "node .\\server\\dist\\index.js"
   },

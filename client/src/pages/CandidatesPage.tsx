@@ -451,8 +451,11 @@ export function CandidatesPage() {
         const a = document.createElement('a');
         a.href = url;
         a.download = `CallLetter_${c.applicationNumber}.pdf`;
+        document.body.appendChild(a);
         a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        a.remove();
+        // Keep the object URL alive while the browser starts the download.
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
       }
     } catch (err: any) {
       previewWindow?.close();
@@ -472,8 +475,10 @@ export function CandidatesPage() {
       const link = document.createElement('a');
       link.href = url;
       link.download = 'Candidate_Call_Letters.zip';
+      document.body.appendChild(link);
       link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
     } catch (error: any) {
       let message = error?.response?.data?.message || error?.response?.data?.error || error?.message || 'Unknown error';
       if (error?.response?.data instanceof Blob) {
@@ -537,6 +542,10 @@ export function CandidatesPage() {
     () => candidates.filter((c) => Boolean(c.email) && c.callLetterGenerated && !c.emailSent),
     [candidates]
   );
+  const positionBulkCandidates = useMemo(
+    () => bulkCandidates.filter((candidate) => candidate.position?.trim() === positionFilter),
+    [bulkCandidates, positionFilter]
+  );
   const downloadableCandidates = useMemo(
     () => candidates.filter((candidate) =>
       candidate.callLetterGenerated &&
@@ -554,7 +563,9 @@ export function CandidatesPage() {
   );
 
   const openBulkEmailDialog = (resend = false, position = '') => {
-    const targetCandidates = position ? positionEmailCandidates : resend ? allEmailCandidates : bulkCandidates;
+    const targetCandidates = position
+      ? resend ? positionEmailCandidates : positionBulkCandidates
+      : resend ? allEmailCandidates : bulkCandidates;
     if (targetCandidates.length === 0) {
       alert('No generated candidates with email addresses are available to send.');
       return;
@@ -571,7 +582,9 @@ export function CandidatesPage() {
   };
 
   const handleSendBulkEmail = async () => {
-    const targetCandidates = resendingPosition ? positionEmailCandidates : resendingAll ? allEmailCandidates : bulkCandidates;
+    const targetCandidates = resendingPosition
+      ? resendingAll ? positionEmailCandidates : positionBulkCandidates
+      : resendingAll ? allEmailCandidates : bulkCandidates;
     if (targetCandidates.length === 0) return;
     setSending(true);
     try {
@@ -699,15 +712,6 @@ export function CandidatesPage() {
               <Upload className="h-4 w-4" />
               Upload Excel
             </Button>
-            {positionFilter && <Button
-              variant="secondary"
-              onClick={() => openBulkEmailDialog(true, positionFilter)}
-              disabled={uploading || generating || positionEmailCandidates.length === 0}
-              className="gap-2"
-            >
-              <Mail className="h-4 w-4" />
-              Resend {positionFilter} ({positionEmailCandidates.length})
-            </Button>}
             <Button
               variant="destructive"
               onClick={handleRemoveExcelData}
@@ -737,21 +741,18 @@ export function CandidatesPage() {
             </Button>
             <Button
               variant="outline"
-              onClick={() => openBulkEmailDialog()}
-              disabled={uploading || generating || bulkCandidates.length === 0}
+              onClick={() => positionFilter
+                ? openBulkEmailDialog(positionBulkCandidates.length === 0, positionFilter)
+                : openBulkEmailDialog(false)}
+              disabled={uploading || generating || (positionFilter ? positionEmailCandidates.length : bulkCandidates.length) === 0}
               className="gap-2"
             >
               <Mail className="h-4 w-4" />
-              Email All ({bulkCandidates.length})
-            </Button>
-            <Button
-              variant="secondary"
-              onClick={() => openBulkEmailDialog(true)}
-              disabled={uploading || generating || allEmailCandidates.length === 0}
-              className="gap-2"
-            >
-              <Mail className="h-4 w-4" />
-              Resend All ({allEmailCandidates.length})
+              {positionFilter
+                ? positionBulkCandidates.length > 0
+                  ? `Email All for Position (${positionBulkCandidates.length})`
+                  : `Resend All Email for Position (${positionEmailCandidates.length})`
+                : `Email All (${bulkCandidates.length})`}
             </Button>
             <Button
               onClick={() => openGenerationDialog('uploaded')}
@@ -941,7 +942,7 @@ export function CandidatesPage() {
                             onClick={() => openEmailDialog(c)}
                           >
                             <Mail className="h-3.5 w-3.5" />
-                            {c.emailSent ? 'Resend' : 'Email'}
+                            Send Call Letter
                           </Button>
                           <Button
                             variant="ghost"
@@ -1175,7 +1176,7 @@ export function CandidatesPage() {
       <Dialog open={bulkEmailOpen} onOpenChange={(v) => { if (!v && !sending) setBulkEmailOpen(false); }}>
         <DialogContent className="w-[calc(100vw-2rem)] max-w-3xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>{resendingPosition ? `Resend Call Letters - ${resendingPosition}` : resendingAll ? 'Resend Call Letters to All Candidates' : 'Send Call Letters to All Candidates'}</DialogTitle>
+            <DialogTitle>{resendingPosition ? `Send Call Letters - ${resendingPosition}` : resendingAll ? 'Send Call Letters to All Candidates' : 'Send Call Letters to All Candidates'}</DialogTitle>
           </DialogHeader>
 
           <div className="space-y-4">
@@ -1260,7 +1261,7 @@ export function CandidatesPage() {
             <div className="sticky bottom-0 flex justify-end gap-2 border-t border-gray-200 bg-background pt-3">
               <Button variant="outline" onClick={() => setBulkEmailOpen(false)} disabled={sending}>Cancel</Button>
               <Button onClick={handleSendBulkEmail} disabled={sending || !bulkEmailForm.text.trim()}>
-                {sending ? 'Sending...' : resendingPosition ? 'Resend Call Letters' : resendingAll ? 'Resend to All' : 'Send to All'}
+                {sending ? 'Sending...' : resendingPosition ? 'Send Call Letters' : resendingAll ? 'Send Call Letters to All' : 'Send Call Letters to All'}
               </Button>
             </div>
           </div>
@@ -1270,7 +1271,7 @@ export function CandidatesPage() {
       <Dialog open={emailOpen} onOpenChange={(v) => { if (!v && !sending) setEmailOpen(false); }}>
         <DialogContent className="w-[calc(100vw-2rem)] max-w-3xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>{selectedCandidate?.emailSent ? 'Resend Call Letter Email' : 'Send Call Letter Email'}</DialogTitle>
+            <DialogTitle>Send Call Letter Email</DialogTitle>
           </DialogHeader>
 
           <div className="space-y-4">
@@ -1342,7 +1343,7 @@ export function CandidatesPage() {
                 Cancel
               </Button>
               <Button onClick={handleSendEmail} disabled={sending || !emailForm.to || !emailForm.text.trim()}>
-                {sending ? 'Sending...' : selectedCandidate?.emailSent ? 'Resend Email' : 'Send Email'}
+                {sending ? 'Sending...' : 'Send Call Letter'}
               </Button>
             </div>
           </div>

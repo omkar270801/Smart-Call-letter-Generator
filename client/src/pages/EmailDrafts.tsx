@@ -10,6 +10,7 @@ import { Input } from '@/components/ui/input';
 const PLACEHOLDER_REGEX = /_{3,}|\{\{\s*TOTAL\s*\}\}/i;
 const EMAIL_PATTERN = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 const DOCUMENT_ACCEPT = '.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.rtf,.odt,.ods,.odp,.csv';
+const DEFAULT_DRAFT = 'Dear {{name}},\n\nYour tea post card usage total is {{TOTAL}}.\n\nRegards';
 
 type Sender = { id: string; name: string; user: string; host: string; port: number };
 type FacultyRow = { rowId: string; name: string; email: string; total: unknown };
@@ -54,16 +55,12 @@ export function EmailDrafts() {
 	const [senderMessage, setSenderMessage] = useState('');
 	const [busySender, setBusySender] = useState(false);
 	const [mode, setMode] = useState<'manual' | 'word'>('manual');
-	const [draft, setDraft] = useState('');
+	const [draft, setDraft] = useState(DEFAULT_DRAFT);
 	const [templateHtml, setTemplateHtml] = useState('');
-<<<<<<< HEAD
 	const [attachment, setAttachment] = useState<File | null>(null);
 	const [attachmentUrl, setAttachmentUrl] = useState('');
 	const [draftMessage, setDraftMessage] = useState('');
-=======
-	const [attachments, setAttachments] = useState<File[]>([]);
-	const [attachmentMessage, setAttachmentMessage] = useState('');
->>>>>>> 7a049fd (Update project)
+	const [savingDraft, setSavingDraft] = useState(false);
 	const [templateMessage, setTemplateMessage] = useState('');
 	const [columns, setColumns] = useState<string[]>([]);
 	const [rawRows, setRawRows] = useState<unknown[][]>([]);
@@ -185,6 +182,7 @@ export function EmailDrafts() {
 	useEffect(() => {
 		void loadSenders();
 		void loadHistory();
+		void loadDraft();
 	}, []);
 
 	useEffect(() => {
@@ -272,15 +270,37 @@ export function EmailDrafts() {
 		}
 	}
 
-	function insertPlaceholder() {
+	function insertPlaceholder(placeholder = '{{TOTAL}}') {
 		const textarea = textareaRef.current;
 		const start = textarea?.selectionStart ?? draft.length;
 		const end = textarea?.selectionEnd ?? draft.length;
-		setDraft(`${draft.slice(0, start)}{{TOTAL}}${draft.slice(end)}`);
+		setDraft(`${draft.slice(0, start)}${placeholder}${draft.slice(end)}`);
 		requestAnimationFrame(() => {
 			textareaRef.current?.focus();
-			textareaRef.current?.setSelectionRange(start + 9, start + 9);
+			textareaRef.current?.setSelectionRange(start + placeholder.length, start + placeholder.length);
 		});
+	}
+
+	async function saveDraft() {
+		setSavingDraft(true);
+		setDraftMessage('');
+		try {
+			await api.post('/email-drafts/template-draft', { draft });
+			setDraftMessage('Manual draft saved.');
+		} catch (error) {
+			setDraftMessage(errorMessage(error));
+		} finally {
+			setSavingDraft(false);
+		}
+	}
+
+	async function loadDraft() {
+		try {
+			const response = await api.get('/email-drafts/template-draft');
+			if (typeof response.data?.draft === 'string') setDraft(response.data.draft);
+		} catch (error) {
+			setDraftMessage(errorMessage(error));
+		}
 	}
 
 	async function uploadTemplate(file?: File) {
@@ -424,13 +444,10 @@ export function EmailDrafts() {
 					<label className="mb-4 flex max-w-sm items-center gap-3 text-sm font-medium">Template mode<select className="h-10 min-w-0 flex-1 rounded-md border bg-background px-3 text-sm" value={mode} onChange={(event) => setMode(event.target.value as 'manual' | 'word')}><option value="manual">Write manually</option><option value="word">Upload Word (.docx)</option></select></label>
 					{mode === 'manual' ? <>
 						<textarea ref={textareaRef} value={draft} onChange={(event) => setDraft(event.target.value)} rows={12} className="w-full resize-y rounded-md border bg-background p-3 font-mono text-sm leading-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label="Manual email template" />
-<<<<<<< HEAD
-						<div className="mt-3 flex flex-wrap gap-2"><Button type="button" variant="outline" onClick={insertPlaceholder}><Plus className="mr-2 h-4 w-4" />Insert total placeholder</Button><Button type="button" variant="outline" onClick={() => setDraft(DEFAULT_DRAFT)}><RefreshCw className="mr-2 h-4 w-4" />Reset to default</Button><Button type="button" onClick={() => void saveDraft()} disabled={savingDraft}><Save className="mr-2 h-4 w-4" />Save manual draft</Button></div>
+						<div className="mt-3 flex flex-wrap gap-2"><Button type="button" variant="outline" onClick={() => insertPlaceholder()}><Plus className="mr-2 h-4 w-4" />Insert total placeholder</Button><Button type="button" variant="outline" onClick={() => setDraft(DEFAULT_DRAFT)}><RefreshCw className="mr-2 h-4 w-4" />Reset to default</Button><Button type="button" onClick={() => void saveDraft()} disabled={savingDraft}><Save className="mr-2 h-4 w-4" />Save manual draft</Button></div>
 						{draftMessage && <p className="mt-2 text-sm text-muted-foreground" role="status">{draftMessage}</p>}
-=======
 						<div className="mt-3 flex flex-wrap gap-2"><Button type="button" variant="outline" onClick={() => insertPlaceholder('{{name}}')}><Plus className="mr-2 h-4 w-4" />Insert name placeholder</Button><Button type="button" variant="outline" onClick={() => insertPlaceholder('{{TOTAL}}')}><Plus className="mr-2 h-4 w-4" />Insert total placeholder</Button><Button type="button" variant="outline" onClick={() => setDraft('')}><X className="mr-2 h-4 w-4" />Clear</Button></div>
 						<p className="mt-2 text-xs text-muted-foreground">Use {'{{name}}'} to personalize the message with each faculty member’s name.</p>
->>>>>>> 7a049fd (Update project)
 					</> : <div className="rounded-md border border-dashed p-6 text-center">
 						<div className="flex flex-wrap items-center justify-center gap-2"><label className="inline-flex cursor-pointer items-center gap-2 rounded-md border bg-background px-4 py-2 text-sm font-medium hover:bg-muted"><FileUp className="h-4 w-4" />Choose Word document<input className="sr-only" type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" onChange={(event) => { void uploadTemplate(event.target.files?.[0]); event.currentTarget.value = ''; }} /></label>{templateHtml && <Button type="button" variant="outline" onClick={removeTemplate}><Trash2 className="h-4 w-4" />Remove</Button>}</div>
 						<p className="mt-2 text-sm text-muted-foreground">Upload a .docx file, converted on the server for safe preview.</p>

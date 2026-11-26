@@ -123,6 +123,35 @@ export const emailApi = {
   },
 };
 
+export const mailboxApi = {
+  getStatus: () => api.get('/mailbox/status'),
+  connect: () => api.post('/mailbox/connect'),
+  disconnect: () => api.delete('/mailbox/connect'),
+  sync: () => api.post('/mailbox/sync'),
+  getMessages: (params: { folder: string; search?: string; unread?: boolean }) => api.get('/mailbox/messages', { params }),
+  getMessage: (id: string) => api.get(`/mailbox/messages/${encodeURIComponent(id)}`),
+  getConversation: (id: string) => api.get(`/mailbox/conversations/${encodeURIComponent(id)}`),
+  linkConversation: (id: string, candidateId: string | null, callLetterId: string | null) =>
+    api.post(`/mailbox/conversations/${encodeURIComponent(id)}/link`, { candidateId, callLetterId }),
+  setRead: (id: string, isRead: boolean) => api.patch(`/mailbox/messages/${encodeURIComponent(id)}/read`, { isRead }),
+  setStarred: (id: string, isStarred: boolean) => api.patch(`/mailbox/messages/${encodeURIComponent(id)}/star`, { isStarred }),
+  archive: (id: string) => api.post(`/mailbox/messages/${encodeURIComponent(id)}/archive`),
+  delete: (id: string) => api.delete(`/mailbox/messages/${encodeURIComponent(id)}`),
+  downloadAttachment: (id: string, attachmentId: string) => api.get(
+    `/mailbox/messages/${encodeURIComponent(id)}/attachments/${encodeURIComponent(attachmentId)}`,
+    { responseType: 'blob' },
+  ),
+  sendThreaded: (id: string, action: 'reply' | 'reply-all' | 'forward', data: { to: string[]; cc: string[]; html: string; attachments: File[] }) => {
+    const formData = new FormData();
+    formData.append('to', JSON.stringify(data.to));
+    formData.append('cc', JSON.stringify(data.cc));
+    formData.append('html', data.html);
+    data.attachments.forEach((file) => formData.append('attachments', file));
+    const route = action === 'reply' ? 'reply' : action === 'reply-all' ? 'reply-all' : 'forward';
+    return api.post(`/mailbox/messages/${encodeURIComponent(id)}/${route}`, formData);
+  },
+};
+
 export const templatesApi = {
   getAll: () => api.get('/templates'),
   create: (name: string, config: unknown, details: Record<string, unknown> = {}) => api.post('/templates', { name, config, ...details }),
@@ -131,5 +160,6 @@ export const templatesApi = {
   previewWord: (data: { documentPath: string; fieldMapping: Record<string, string>; templateData?: Record<string, unknown> }) => api.post('/templates/word/preview', data, { responseType: 'blob' }),
   downloadWord: (id: string) => api.get(`/templates/${id}/word/download`, { responseType: 'blob' }),
   duplicate: (id: string) => api.post(`/templates/${id}/duplicate`),
+  convertToWord: (id: string) => api.post(`/templates/${id}/convert-to-word`),
   delete: (id: string) => api.delete(`/templates/${id}`),
 };

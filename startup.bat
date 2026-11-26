@@ -14,6 +14,7 @@ if errorlevel 1 (
 if not exist "client\node_modules\.bin\tsc.cmd" goto :missing_dependencies
 if not exist "client\node_modules\.bin\vite.cmd" goto :missing_dependencies
 if not exist "server\node_modules\.bin\tsc.cmd" goto :missing_dependencies
+if not exist "server\node_modules\.bin\prisma.cmd" goto :missing_dependencies
 
 rem An old server keeps the previous API routes in memory, which can cause
 rem browser 404 errors after the project has been updated.
@@ -47,6 +48,8 @@ popd
 
 echo Building the server...
 pushd server
+call node_modules\.bin\prisma.cmd generate --schema prisma\schema.prisma
+if errorlevel 1 goto :build_failed
 call node_modules\.bin\tsc.cmd
 if errorlevel 1 goto :build_failed
 popd

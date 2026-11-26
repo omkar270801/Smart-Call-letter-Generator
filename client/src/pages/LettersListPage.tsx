@@ -32,19 +32,31 @@ export function LettersListPage({ status, title }: LettersListPageProps) {
   const idOf = (l: CallLetterData) => (l as any).id || l._id || '';
   const hasWord = (l: CallLetterData) => Boolean((l as any).generatedDocxPath);
   const download = async (l: CallLetterData, view = false, format: 'pdf' | 'docx' = 'pdf') => {
-    const blob = format === 'docx' && hasWord(l)
-      ? (await lettersApi.downloadDocx(idOf(l))).data
-      : (await lettersApi.downloadPdf(idOf(l))).data;
-    const url = URL.createObjectURL(blob);
-    const ext = format === 'docx' && hasWord(l) ? 'docx' : 'pdf';
-    if (view && ext === 'pdf') window.open(url, '_blank');
-    else {
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `CallLetter_${l.applicationNumber}.${ext}`;
-      a.click();
+    // Open the preview synchronously from the click handler so the browser
+    // does not treat it as a popup after the API request completes.
+    const previewWindow = view && format === 'pdf' ? window.open('about:blank', '_blank') : null;
+    try {
+      const blob = format === 'docx' && hasWord(l)
+        ? (await lettersApi.downloadDocx(idOf(l))).data
+        : (await lettersApi.downloadPdf(idOf(l))).data;
+      const url = URL.createObjectURL(blob);
+      const ext = format === 'docx' && hasWord(l) ? 'docx' : 'pdf';
+      if (previewWindow) {
+        previewWindow.opener = null;
+        previewWindow.location.href = url;
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      } else {
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `CallLetter_${l.applicationNumber}.${ext}`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      }
+    } catch (error: any) {
+      previewWindow?.close();
+      const message = error?.response?.data?.message || error?.message || 'Unable to retrieve the call letter.';
+      alert(`PDF ${view ? 'preview' : 'download'} failed: ${message}`);
     }
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const openEmailDialog = (l: CallLetterData) => {
@@ -148,7 +160,7 @@ export function LettersListPage({ status, title }: LettersListPageProps) {
                         <Printer className="h-4 w-4" />
                       </Button>
                       {status === 'generated' && (
-                        <Button size="sm" variant="ghost" title="Send Email" onClick={() => openEmailDialog(l)}>
+                        <Button size="sm" variant="ghost" title="Send Call Letter" onClick={() => openEmailDialog(l)}>
                           <Mail className="h-4 w-4" />
                         </Button>
                       )}
@@ -238,7 +250,7 @@ export function LettersListPage({ status, title }: LettersListPageProps) {
                 Cancel
               </Button>
               <Button onClick={handleSendEmail} disabled={sending || !emailForm.to}>
-                {sending ? 'Sending...' : 'Send Email'}
+                {sending ? 'Sending...' : 'Send Call Letter'}
               </Button>
             </div>
           </div>

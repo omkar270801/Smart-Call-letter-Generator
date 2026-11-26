@@ -470,9 +470,18 @@ router.post('/candidate-pdfs/download-all', async (req: AuthRequest, res: Respon
     }
 
     const archive = new PizZip();
-    for (const candidate of candidates) {
-      const pdf = await generateCandidatePdfBuffer(candidate.applicationNumber, req.userId as string);
-      archive.file(`CallLetter_${safeFileToken(candidate.applicationNumber)}.pdf`, pdf);
+    // PDF conversion is expensive (it starts Word or Chromium), so process a
+    // small batch concurrently instead of making users wait for every letter
+    // to finish one by one. Keep the limit low to avoid exhausting the host.
+    const concurrency = Math.min(2, candidates.length);
+    for (let start = 0; start < candidates.length; start += concurrency) {
+      const batch = candidates.slice(start, start + concurrency);
+      const pdfs = await Promise.all(batch.map((candidate) =>
+        generateCandidatePdfBuffer(candidate.applicationNumber, req.userId as string)
+      ));
+      batch.forEach((candidate, index) => {
+        archive.file(`CallLetter_${safeFileToken(candidate.applicationNumber)}.pdf`, pdfs[index]);
+      });
     }
 
     const zipBuffer = archive.generate({

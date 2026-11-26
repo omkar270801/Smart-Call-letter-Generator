@@ -188,8 +188,17 @@ async function startServer(): Promise<void> {
   clearLegacyGeneratedFiles();
 
   const server = app.listen(port, host, () => {
-    const address = server.address() as AddressInfo;
-    console.log(`Server listening on http://${address.address}:${address.port}`);
+    const address = server.address();
+    if (!address) {
+      console.log(`Server listening on configured host ${host} and port ${port}`);
+      return;
+    }
+    if (typeof address === 'string') {
+      console.log(`Server listening on ${address}`);
+      return;
+    }
+    const tcpAddress = address as AddressInfo;
+    console.log(`Server listening on http://${tcpAddress.address}:${tcpAddress.port}`);
   });
 
   let shuttingDown = false;
