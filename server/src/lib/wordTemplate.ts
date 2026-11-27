@@ -58,7 +58,18 @@ function replaceApplicationNumberInBlock(block: string): string {
       if (firstPlaceholder?.index !== undefined) {
         const tailStart = firstPlaceholder.index + firstPlaceholder[0].length;
         const tail = combinedText.slice(tailStart);
-        const duplicatePlaceholderTail = /^(?:[\s:;,#\-\u2013\u2014\[\]()\u201c\u201d"'\u2019]*\{\{\s*applicationNumber\s*\}\})*[\s:;,#\-\u2013\u2014\[\]()\u201c\u201d"'\u2019]*(?:\u201c?\s*app\s*no\.?\s*\u201d?[\s:;,#\-\u2013\u2014\[\]()\u201c\u201d"'\u2019]*)?$/i.test(tail);
+        const hasOpeningSquareBracket = combinedText[firstPlaceholder.index - 1] === '[';
+        if (hasOpeningSquareBracket && !tail.includes(']')) {
+          const insertion = segments.find((segment) => tailStart >= segment.start && tailStart <= segment.end);
+          if (insertion) {
+            const localIndex = tailStart - insertion.start;
+            block = block.slice(0, insertion.contentStart) +
+              encodeXml(insertion.text.slice(0, localIndex) + ']' + insertion.text.slice(localIndex)) +
+              block.slice(insertion.contentEnd);
+            continue;
+          }
+        }
+        const duplicatePlaceholderTail = /^(?:[\s:;,#\-\u2013\u2014\[\]()\u201c\u201d"'\u2019]*\{\{\s*applicationNumber\s*\}\})+[\s:;,#\-\u2013\u2014\[\]()\u201c\u201d"'\u2019]*(?:\u201c?\s*app\s*no\.?\s*\u201d?[\s:;,#\-\u2013\u2014\[\]()\u201c\u201d"'\u2019]*)?$/i.test(tail);
         if (tail && duplicatePlaceholderTail) {
           const cleanup = segments.flatMap((segment) => {
             if (segment.end <= tailStart) return [];
@@ -95,7 +106,10 @@ function replaceApplicationNumberInBlock(block: string): string {
     // discard it so rendering the placeholder cannot print the number again.
     const escapedValue = matchedValue.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const duplicateOnlyTail = matchedValue.length > 0
-      && new RegExp(`^(?:[\\s:\\uFF1A#\\-\\u2013\\u2014\\[\\]()]*${escapedValue})*[\\s:\\uFF1A#\\-\\u2013\\u2014\\[\\]()]*$`, 'i')
+      // Only discard a tail when it actually contains a duplicate number.
+      // A tail made solely of punctuation can be a closing bracket from the
+      // template's `[{{applicationNumber}}]` wrapper and must be preserved.
+      && new RegExp(`^(?:[\\s:\\uFF1A#\\-\\u2013\\u2014\\[\\]()]*${escapedValue})+[\\s:\\uFF1A#\\-\\u2013\\u2014\\[\\]()]*$`, 'i')
         .test(combinedText.slice(valueEnd));
     const replacementPlaceholder = matchedValue.startsWith('[')
       ? '[{{applicationNumber}}]'

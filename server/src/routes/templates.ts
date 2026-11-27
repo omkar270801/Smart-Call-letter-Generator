@@ -327,7 +327,9 @@ router.post(
   ...templateData,
 
   candidateName: '',
-  applicationNumber: '',
+  // Show a representative value in the template editor so wrappers such as
+  // `[{{applicationNumber}}]` are visible as a complete pair of brackets.
+  applicationNumber: String(templateData.applicationNumber || 'IIMM-JA-GA-00126'),
   position: '',
   email: '',
   mobileNumber: '',
@@ -343,8 +345,9 @@ router.post(
         ])
       );
 
+      const previewTemplate = normalizeApplicationNumberPlaceholder(fs.readFileSync(filePath));
       const doc = new Docxtemplater(
-        new PizZip(fs.readFileSync(filePath)),
+        new PizZip(previewTemplate.buffer),
         {
           paragraphLoop: true,
           linebreaks: true,
