@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { Check, Eye, FileUp, Mail, Paperclip, Pencil, Plus, RefreshCw, Save, Send, Trash2, Upload, X } from 'lucide-react';
+import { Check, Eye, EyeOff, FileUp, Mail, Paperclip, Pencil, Plus, RefreshCw, Save, Send, Trash2, Upload, X } from 'lucide-react';
 import api from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -51,6 +51,7 @@ export function EmailDrafts() {
 	const [senders, setSenders] = useState<Sender[]>([]);
 	const [senderId, setSenderId] = useState('');
 	const [senderForm, setSenderForm] = useState({ id: '', name: '', user: '', host: 'smtp.gmail.com', port: '587', pass: '' });
+	const [showSenderPassword, setShowSenderPassword] = useState(false);
 	const [hostPreset, setHostPreset] = useState('gmail');
 	const [senderMessage, setSenderMessage] = useState('');
 	const [busySender, setBusySender] = useState(false);
@@ -428,7 +429,7 @@ export function EmailDrafts() {
 						<label className="space-y-1 text-sm">SMTP preset<select className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={hostPreset} onChange={(event) => chooseHost(event.target.value)}><option value="gmail">Gmail</option><option value="outlook">Outlook / Microsoft 365</option><option value="custom">Custom</option></select></label>
 						<label className="space-y-1 text-sm">SMTP host<Input required value={senderForm.host} onChange={(event) => { updateSenderForm('host', event.target.value); setHostPreset('custom'); }} /></label>
 						<label className="space-y-1 text-sm">Port<Input type="number" min="1" max="65535" required value={senderForm.port} onChange={(event) => updateSenderForm('port', event.target.value)} /></label>
-						<label className="space-y-1 text-sm">App password<Input type="password" autoComplete="new-password" value={senderForm.pass} onChange={(event) => updateSenderForm('pass', event.target.value)} placeholder={senderForm.id ? 'Leave blank to keep current password' : 'Required'} required={!senderForm.id} /></label>
+						<label className="space-y-1 text-sm">App password<div className="relative"><Input type={showSenderPassword ? 'text' : 'password'} autoComplete="new-password" value={senderForm.pass} onChange={(event) => updateSenderForm('pass', event.target.value)} placeholder={senderForm.id ? 'Leave blank to keep current password' : 'Required'} className="pr-10" required={!senderForm.id} /><button type="button" onClick={() => setShowSenderPassword((visible) => !visible)} className="absolute inset-y-0 right-0 flex items-center px-3 text-muted-foreground hover:text-foreground" aria-label={showSenderPassword ? 'Hide password' : 'Show password'} aria-pressed={showSenderPassword}>{showSenderPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}</button></div></label>
 						{senderForm.id && <p className="text-xs text-muted-foreground sm:col-span-2 lg:col-span-3">A blank password keeps the existing credential.</p>}
 						<div className="flex gap-2 sm:col-span-2 lg:col-span-3"><Button type="submit" disabled={busySender || (!senderForm.id && senders.length >= 2)}><Save className="mr-2 h-4 w-4" />{senderForm.id ? 'Update account' : 'Save account'}</Button>{senderForm.id && <Button type="button" variant="outline" onClick={() => setSenderForm({ id: '', name: '', user: '', host: 'smtp.gmail.com', port: '587', pass: '' })}><X className="mr-2 h-4 w-4" />Cancel edit</Button>}</div>
 					</form>
