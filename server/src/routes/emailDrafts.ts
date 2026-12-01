@@ -87,11 +87,12 @@ function hasPlaceholder(value: string): boolean {
   return PLACEHOLDER_REGEX.test(value);
 }
 
-function parseTotal(value: unknown): number {
-  if (typeof value !== 'number' && typeof value !== 'string') throw new RequestError(400, 'Each recipient must include a numeric total.');
+function parseTotal(value: unknown): number | null {
+	if (value === undefined || value === null || (typeof value === 'string' && !value.trim())) return null;
+	if (typeof value !== 'number' && typeof value !== 'string') throw new RequestError(400, 'Each recipient total must be numeric.');
   const normalized = String(value).replace(/[₹,\s]/g, '');
   const amount = Number(normalized);
-  if (!normalized || !Number.isFinite(amount) || amount < 0) throw new RequestError(400, 'Each recipient must include a valid non-negative total.');
+	if (!normalized || !Number.isFinite(amount) || amount < 0) throw new RequestError(400, 'Each recipient total must be a valid non-negative number.');
   return amount;
 }
 
@@ -99,7 +100,7 @@ interface RecipientInput {
   rowId?: string;
   name: string;
   email: string;
-  total: number;
+	total: number | null;
 }
 
 function validateRecipients(value: unknown): RecipientInput[] {
@@ -120,9 +121,9 @@ function validateTemplate(value: unknown): string {
   return sanitizeHtml(value);
 }
 
-function renderRecipient(template: string, total: number): string {
-  const amount = `₹${total.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}/-`;
-  const replacement = `<strong>${escapeHtml(amount)}</strong>`;
+function renderRecipient(template: string, total: number | null): string {
+	const amount = total === null ? '' : `₹${total.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}/-`;
+	const replacement = total === null ? '' : `<strong>${escapeHtml(amount)}</strong>`;
   let html = template;
   while (hasPlaceholder(html)) html = html.replace(PLACEHOLDER_REGEX, replacement);
   return html;
@@ -333,7 +334,6 @@ router.post('/senders/:id/verify', async (req, res) => {
 router.post('/send', (req, res, next) => emailAttachmentUpload.single('attachment')(req, res, (error) => uploadError(error, req, res, next)), async (req, res) => {
   try {
     const templateHtml = validateTemplate(req.body?.templateHtml);
-    if (!hasPlaceholder(templateHtml)) throw new RequestError(400, 'The template must include {{TOTAL}} or at least three underscores.');
     const subject = req.body?.subject;
     const senderId = req.body?.senderId;
     const kind = req.body?.kind === undefined ? 'faculty' : req.body.kind;

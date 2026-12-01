@@ -100,10 +100,11 @@ export function EmailDrafts() {
 	})), [rawRows, nameColumn, emailColumn, totalColumn]);
 	const currentTemplateHtml = mode === 'manual' ? textToHtml(draft) : templateHtml;
 	const hasPlaceholder = PLACEHOLDER_REGEX.test(currentTemplateHtml);
-	const previewRecipients = useMemo(() => recipients.filter((recipient) => parseAmount(recipient.total) !== null), [recipients]);
-	const validRecipients = recipients.filter((recipient) => EMAIL_PATTERN.test(recipient.email) && parseAmount(recipient.total) !== null);
-	const selectedRecipients = recipients.filter((recipient) => selectedRows.includes(recipient.rowId) && parseAmount(recipient.total) !== null);
-	const selectedInvalidTotalCount = recipients.filter((recipient) => selectedRows.includes(recipient.rowId) && parseAmount(recipient.total) === null).length;
+	const hasTotalColumn = totalColumn !== '';
+	const previewRecipients = useMemo(() => recipients.filter((recipient) => !hasTotalColumn || parseAmount(recipient.total) !== null), [recipients, hasTotalColumn]);
+	const validRecipients = recipients.filter((recipient) => EMAIL_PATTERN.test(recipient.email) && (!hasTotalColumn || parseAmount(recipient.total) !== null));
+	const selectedRecipients = recipients.filter((recipient) => selectedRows.includes(recipient.rowId) && EMAIL_PATTERN.test(recipient.email) && (!hasTotalColumn || parseAmount(recipient.total) !== null));
+	const selectedInvalidTotalCount = hasTotalColumn ? recipients.filter((recipient) => selectedRows.includes(recipient.rowId) && parseAmount(recipient.total) === null).length : 0;
 
 	async function loadSenders() {
 		try {
@@ -379,8 +380,8 @@ export function EmailDrafts() {
 		}
 	}
 
-	const canSend = Boolean(selectedSender && hasPlaceholder && previewRecipients.length);
-	const canSendTest = Boolean(selectedSender && hasPlaceholder && validRecipients.length);
+	const canSend = Boolean(selectedSender && currentTemplateHtml && previewRecipients.length);
+	const canSendTest = Boolean(selectedSender && currentTemplateHtml && validRecipients.length);
 	const visibleHistory = historyFilter === 'all' ? history : history.filter((entry) => entry.status === historyFilter);
 
 	return (
@@ -430,7 +431,7 @@ export function EmailDrafts() {
 						<label className="inline-flex cursor-pointer items-center gap-2 rounded-md border bg-background px-3 py-2 text-sm font-medium hover:bg-muted"><Paperclip className="h-4 w-4" />Attach document<input className="sr-only" type="file" accept={DOCUMENT_ACCEPT} onChange={(event) => { setAttachment(event.currentTarget.files?.[0] || null); event.currentTarget.value = ''; }} /></label>
 						{attachment && <><span className="max-w-full truncate text-sm text-muted-foreground">{attachment.name} · {(attachment.size / 1024).toFixed(1)} KB</span><Button type="button" size="sm" variant="outline" onClick={() => setAttachment(null)}><X className="h-4 w-4" />Remove attachment</Button></>}
 					</div>
-					{!hasPlaceholder && <p className="mt-3 rounded-md border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200">This template has no supported total placeholder. Add {'{{TOTAL}}'} or three or more underscores before previewing and sending.</p>}
+					{!hasPlaceholder && hasTotalColumn && <p className="mt-3 rounded-md border border-yellow-300 bg-yellow-50 px-3 py-2 text-sm text-yellow-800 dark:bg-yellow-950 dark:text-yellow-200">This template has no total placeholder, so the mapped total will not be included in the email.</p>}
 				</section>
 
 				<section className="border-b pb-7">
@@ -439,7 +440,7 @@ export function EmailDrafts() {
 						{[['Name', nameColumn, setNameColumn], ['Email', emailColumn, setEmailColumn], ['Total', totalColumn, setTotalColumn]].map(([label, value, setter]) => <label key={String(label)} className="space-y-1 text-sm">{String(label)} column<select className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={String(value)} onChange={(event) => setMapping(setter as (value: string) => void, event.target.value)}><option value="">Not mapped</option>{columns.map((column, index) => <option key={`${column}-${index}`} value={index}>{column}</option>)}</select></label>)}
 					</div>}
 					  {facultyMessage && <p className="mt-2 text-sm text-muted-foreground" role="status">{facultyMessage}</p>}
-					{!!recipients.length && <p className="mt-2 text-sm text-muted-foreground">{recipients.length} rows · {validRecipients.length} with valid email and total</p>}
+					{!!recipients.length && <p className="mt-2 text-sm text-muted-foreground">{recipients.length} rows · {validRecipients.length} with valid email{hasTotalColumn ? ' and total' : ''}</p>}
 				</section>
 
 				<section className="border-b pb-7">
@@ -462,12 +463,12 @@ export function EmailDrafts() {
 								const preview = previewEntries.find((entry) => entry.rowId === recipient.rowId);
 								const result = sendResults[recipient.rowId];
 								return <tr key={recipient.rowId} className={!validAddress || !amountValid ? 'bg-red-50/70 dark:bg-red-950/30' : ''}>
-									<td className="p-3 align-top"><Checkbox checked={selectedRows.includes(recipient.rowId)} disabled={!amountValid} onCheckedChange={(checked) => toggleRow(recipient.rowId, checked === true)} aria-label={`Select ${recipient.name || `row ${Number(recipient.rowId) + 1}`}`} /></td>
+									<td className="p-3 align-top"><Checkbox checked={selectedRows.includes(recipient.rowId)} disabled={hasTotalColumn && !amountValid} onCheckedChange={(checked) => toggleRow(recipient.rowId, checked === true)} aria-label={`Select ${recipient.name || `row ${Number(recipient.rowId) + 1}`}`} /></td>
 									<td className="p-3 align-top font-medium">{recipient.name || <span className="text-muted-foreground">Unnamed</span>}</td>
 									<td className="p-3 align-top"><span className={!validAddress ? 'font-medium text-red-700 dark:text-red-300' : ''}>{recipient.email || 'Missing email'}</span>{!validAddress && <p className="text-xs text-red-700 dark:text-red-300">Invalid or missing address</p>}</td>
-									<td className="p-3 align-top"><span className={!amountValid ? 'font-medium text-red-700 dark:text-red-300' : ''}>{formatAmount(recipient.total)}</span></td>
-									<td className="p-3 align-top"><span className="capitalize">{result?.status || (!amountValid ? 'Fix total' : !validAddress ? 'Will skip' : sendBusy ? 'Sending…' : 'Ready')}</span>{result?.message && <p className="max-w-48 text-xs text-muted-foreground">{result.message}</p>}</td>
-									<td className="max-w-[420px] p-3 align-top"><div className="max-h-40 overflow-auto rounded border bg-background p-3 text-xs leading-5" dangerouslySetInnerHTML={{ __html: preview?.html || (amountValid ? 'Preview pending' : 'Map a valid Total column in section C') }} /></td>
+									<td className="p-3 align-top"><span className={hasTotalColumn && !amountValid ? 'font-medium text-red-700 dark:text-red-300' : ''}>{hasTotalColumn ? formatAmount(recipient.total) : 'Not mapped'}</span></td>
+									<td className="p-3 align-top"><span className="capitalize">{result?.status || (hasTotalColumn && !amountValid ? 'Fix total' : !validAddress ? 'Will skip' : sendBusy ? 'Sending…' : 'Ready')}</span>{result?.message && <p className="max-w-48 text-xs text-muted-foreground">{result.message}</p>}</td>
+									<td className="max-w-[420px] p-3 align-top"><div className="max-h-40 overflow-auto rounded border bg-background p-3 text-xs leading-5" dangerouslySetInnerHTML={{ __html: preview?.html || (hasTotalColumn && !amountValid ? 'Map a valid Total column in section C' : 'Preview pending') }} /></td>
 								</tr>;
 							})}
 							{!recipients.length && <tr><td colSpan={6} className="p-8 text-center text-muted-foreground">Upload a faculty spreadsheet to begin.</td></tr>}</tbody>
@@ -505,7 +506,7 @@ export function EmailDrafts() {
 			<Dialog open={confirmOpen} onOpenChange={(open) => !sendBusy && setConfirmOpen(open)}>
 				<DialogContent>
 					<DialogHeader><DialogTitle>Send Tea Post Card emails?</DialogTitle></DialogHeader>
-					<p className="text-sm text-muted-foreground">{selectedRecipients.length} selected recipient(s) with valid totals will be processed from {selectedSender ? `${selectedSender.name} <${selectedSender.user}>` : 'the selected sender'}. {selectedInvalidTotalCount > 0 && `${selectedInvalidTotalCount} row(s) with invalid totals will be excluded. `}Invalid email addresses will be skipped.</p>
+					<p className="text-sm text-muted-foreground">{selectedRecipients.length} selected recipient(s){hasTotalColumn ? ' with valid totals' : ''} will be processed from {selectedSender ? `${selectedSender.name} <${selectedSender.user}>` : 'the selected sender'}. {selectedInvalidTotalCount > 0 && `${selectedInvalidTotalCount} row(s) with invalid totals will be excluded. `}Invalid email addresses will be skipped.</p>
 					<div className="flex justify-end gap-2"><Button variant="outline" disabled={sendBusy} onClick={() => setConfirmOpen(false)}>Cancel</Button><Button disabled={sendBusy || !canSend || !selectedRecipients.length} onClick={() => void submitEmails(selectedRecipients, false)}>{sendBusy ? 'Sending...' : 'Confirm send'}</Button></div>
 				</DialogContent>
 			</Dialog>
