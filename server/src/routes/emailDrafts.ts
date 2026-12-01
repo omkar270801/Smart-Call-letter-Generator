@@ -16,6 +16,8 @@ router.use(authMiddleware);
 const PLACEHOLDER_REGEX = /_{3,}|\{\{\s*TOTAL\s*\}\}/i;
 const dataDirectory = path.join(__dirname, '../../data');
 const historyPath = path.join(dataDirectory, 'email-history.json');
+const draftPath = path.join(dataDirectory, 'email-draft.json');
+const defaultDraft = 'Dear {{name}},\n\nYour tea post card usage total is {{TOTAL}}.\n\nRegards';
 const maxUploadBytes = 10 * 1024 * 1024;
 const emailDocumentTypes: Record<string, string> = {
   '.pdf': 'application/pdf',

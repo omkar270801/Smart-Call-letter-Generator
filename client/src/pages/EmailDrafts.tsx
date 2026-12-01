@@ -444,7 +444,7 @@ export function EmailDrafts() {
 
 				<section className="border-b pb-7">
 					<h2 className="mb-4 text-lg font-semibold">D. Send settings</h2>
-					<div className="grid gap-4 sm:grid-cols-2"><label className="space-y-1 text-sm">Subject<Input value={subject} maxLength={200} onChange={(event) => setSubject(event.target.value)} /></label><label className="space-y-1 text-sm">Sender account<select className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={senderId} onChange={(event) => setSenderId(event.target.value)}><option value="">Select sender</option>{senders.map((sender) => <option key={sender.id} value={sender.id}>{sender.name} · {sender.user}</option>)}</select></label></div>
+					<div className="grid gap-4 sm:grid-cols-2"><label className="space-y-1 text-sm">Subject<div className="relative"><Input value={subject} maxLength={200} onChange={(event) => setSubject(event.target.value)} className="pr-10" />{subject && <button type="button" onClick={() => setSubject('')} className="absolute inset-y-0 right-0 flex items-center px-3 text-muted-foreground hover:text-foreground" aria-label="Clear subject" title="Clear subject"><X className="h-4 w-4" /></button>}</div></label><label className="space-y-1 text-sm">Sender account<select className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={senderId} onChange={(event) => setSenderId(event.target.value)}><option value="">Select sender</option>{senders.map((sender) => <option key={sender.id} value={sender.id}>{sender.name} · {sender.user}</option>)}</select></label></div>
 				</section>
 
 				<section className="pb-8">
