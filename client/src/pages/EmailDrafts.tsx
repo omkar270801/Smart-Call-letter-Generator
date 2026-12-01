@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { Check, Eye, EyeOff, FileUp, Mail, Paperclip, Pencil, Plus, RefreshCw, Save, Send, Trash2, Upload, X } from 'lucide-react';
+import { Check, Eye, FileUp, Mail, Paperclip, Pencil, Plus, RefreshCw, Save, Send, Trash2, Upload, X } from 'lucide-react';
 import api from '@/lib/api';
-import * as XLSX from 'xlsx';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -11,7 +10,6 @@ import { Input } from '@/components/ui/input';
 const PLACEHOLDER_REGEX = /_{3,}|\{\{\s*TOTAL\s*\}\}/i;
 const EMAIL_PATTERN = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 const DOCUMENT_ACCEPT = '.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.rtf,.odt,.ods,.odp,.csv';
-const DEFAULT_DRAFT = 'Dear {{name}},\n\nYour tea post card usage total is {{TOTAL}}.\n\nRegards';
 
 type Sender = { id: string; name: string; user: string; host: string; port: number };
 type FacultyRow = { rowId: string; name: string; email: string; total: unknown };
@@ -52,17 +50,14 @@ export function EmailDrafts() {
 	const [senders, setSenders] = useState<Sender[]>([]);
 	const [senderId, setSenderId] = useState('');
 	const [senderForm, setSenderForm] = useState({ id: '', name: '', user: '', host: 'smtp.gmail.com', port: '587', pass: '' });
-	const [showSenderPassword, setShowSenderPassword] = useState(false);
 	const [hostPreset, setHostPreset] = useState('gmail');
 	const [senderMessage, setSenderMessage] = useState('');
 	const [busySender, setBusySender] = useState(false);
 	const [mode, setMode] = useState<'manual' | 'word'>('manual');
-	const [draft, setDraft] = useState(DEFAULT_DRAFT);
+	const [draft, setDraft] = useState('');
 	const [templateHtml, setTemplateHtml] = useState('');
 	const [attachment, setAttachment] = useState<File | null>(null);
 	const [attachmentUrl, setAttachmentUrl] = useState('');
-	const [draftMessage, setDraftMessage] = useState('');
-	const [savingDraft, setSavingDraft] = useState(false);
 	const [templateMessage, setTemplateMessage] = useState('');
 	const [columns, setColumns] = useState<string[]>([]);
 	const [rawRows, setRawRows] = useState<unknown[][]>([]);
@@ -70,9 +65,6 @@ export function EmailDrafts() {
 	const [emailColumn, setEmailColumn] = useState('');
 	const [totalColumn, setTotalColumn] = useState('');
 	const [facultyMessage, setFacultyMessage] = useState('');
-	const [facultyFile, setFacultyFile] = useState<File | null>(null);
-	const [facultySheets, setFacultySheets] = useState<string[]>([]);
-	const [facultySheet, setFacultySheet] = useState('');
 	const [subject, setSubject] = useState('Tea Post Card Usage as on 31.08.2026');
 	const [previewEntries, setPreviewEntries] = useState<PreviewEntry[]>([]);
 	const [previewMessage, setPreviewMessage] = useState('');
@@ -109,9 +101,9 @@ export function EmailDrafts() {
 	const currentTemplateHtml = mode === 'manual' ? textToHtml(draft) : templateHtml;
 	const hasPlaceholder = PLACEHOLDER_REGEX.test(currentTemplateHtml);
 	const previewRecipients = useMemo(() => recipients.filter((recipient) => parseAmount(recipient.total) !== null), [recipients]);
-	const validRecipients = recipients.filter((recipient) => EMAIL_PATTERN.test(recipient.email) && (!hasPlaceholder || parseAmount(recipient.total) !== null));
-	const selectedRecipients = recipients.filter((recipient) => selectedRows.includes(recipient.rowId) && (!hasPlaceholder || parseAmount(recipient.total) !== null));
-	const selectedInvalidTotalCount = hasPlaceholder ? recipients.filter((recipient) => selectedRows.includes(recipient.rowId) && parseAmount(recipient.total) === null).length : 0;
+	const validRecipients = recipients.filter((recipient) => EMAIL_PATTERN.test(recipient.email) && parseAmount(recipient.total) !== null);
+	const selectedRecipients = recipients.filter((recipient) => selectedRows.includes(recipient.rowId) && parseAmount(recipient.total) !== null);
+	const selectedInvalidTotalCount = recipients.filter((recipient) => selectedRows.includes(recipient.rowId) && parseAmount(recipient.total) === null).length;
 
 	async function loadSenders() {
 		try {
@@ -187,18 +179,12 @@ export function EmailDrafts() {
 	useEffect(() => {
 		void loadSenders();
 		void loadHistory();
-		void loadDraft();
 	}, []);
 
 	useEffect(() => {
-		if (!currentTemplateHtml || !recipients.length) {
+		if (!currentTemplateHtml || !recipients.length || !previewRecipients.length) {
 			setPreviewEntries([]);
-			setPreviewMessage(!recipients.length ? 'Upload faculty data to create a preview.' : 'Add a template to preview email content.');
-			return;
-		}
-		if (!previewRecipients.length) {
-			setPreviewEntries([]);
-			setPreviewMessage('Map a valid Total column in section C to preview the final amount. The email content is shown below with the total placeholder.');
+			setPreviewMessage(!recipients.length ? 'Upload faculty data to create a preview.' : !currentTemplateHtml ? 'Add a template to preview email content.' : 'Map a Total column with valid amounts in section C to preview rows.');
 			return;
 		}
 		let active = true;
@@ -280,7 +266,7 @@ export function EmailDrafts() {
 		}
 	}
 
-	function insertPlaceholder(placeholder = '{{TOTAL}}') {
+	function insertPlaceholder(placeholder: string) {
 		const textarea = textareaRef.current;
 		const start = textarea?.selectionStart ?? draft.length;
 		const end = textarea?.selectionEnd ?? draft.length;
@@ -289,28 +275,6 @@ export function EmailDrafts() {
 			textareaRef.current?.focus();
 			textareaRef.current?.setSelectionRange(start + placeholder.length, start + placeholder.length);
 		});
-	}
-
-	async function saveDraft() {
-		setSavingDraft(true);
-		setDraftMessage('');
-		try {
-			await api.post('/email-drafts/template-draft', { draft });
-			setDraftMessage('Manual draft saved.');
-		} catch (error) {
-			setDraftMessage(errorMessage(error));
-		} finally {
-			setSavingDraft(false);
-		}
-	}
-
-	async function loadDraft() {
-		try {
-			const response = await api.get('/email-drafts/template-draft');
-			if (typeof response.data?.draft === 'string') setDraft(response.data.draft);
-		} catch (error) {
-			setDraftMessage(errorMessage(error));
-		}
 	}
 
 	async function uploadTemplate(file?: File) {
@@ -338,29 +302,10 @@ export function EmailDrafts() {
 		return index < 0 ? '' : String(index);
 	}
 
-	async function uploadFaculty(file?: File, sheetName?: string) {
+	async function uploadFaculty(file?: File) {
 		if (!file) return;
-		if (!sheetName) {
-			try {
-				const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array', bookSheets: true });
-				const sheetNames = workbook.SheetNames;
-				if (!sheetNames.length) throw new Error('The uploaded file has no worksheets.');
-				setFacultyFile(file);
-				setFacultySheets(sheetNames);
-				setFacultySheet(sheetNames[0]);
-				if (sheetNames.length > 1) {
-					setFacultyMessage('Choose a worksheet, then load it.');
-					return;
-				}
-				sheetName = sheetNames[0];
-			} catch (error) {
-				setFacultyMessage(errorMessage(error));
-				return;
-			}
-		}
 		const form = new FormData();
 		form.append('file', file);
-		form.append('sheetName', sheetName);
 		setFacultyMessage('Reading faculty data...');
 		setPreviewMessage('');
 		setPreviewEntries([]);
@@ -380,9 +325,6 @@ export function EmailDrafts() {
 	}
 
 	function removeFaculty() {
-		setFacultyFile(null);
-		setFacultySheets([]);
-		setFacultySheet('');
 		setColumns([]);
 		setRawRows([]);
 		setNameColumn('');
@@ -437,8 +379,8 @@ export function EmailDrafts() {
 		}
 	}
 
-	const canSend = Boolean(selectedSender && (hasPlaceholder ? previewRecipients.length : recipients.length));
-	const canSendTest = Boolean(selectedSender && validRecipients.length);
+	const canSend = Boolean(selectedSender && hasPlaceholder && previewRecipients.length);
+	const canSendTest = Boolean(selectedSender && hasPlaceholder && validRecipients.length);
 	const visibleHistory = historyFilter === 'all' ? history : history.filter((entry) => entry.status === historyFilter);
 
 	return (
@@ -460,7 +402,7 @@ export function EmailDrafts() {
 						<label className="space-y-1 text-sm">SMTP preset<select className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={hostPreset} onChange={(event) => chooseHost(event.target.value)}><option value="gmail">Gmail</option><option value="outlook">Outlook / Microsoft 365</option><option value="custom">Custom</option></select></label>
 						<label className="space-y-1 text-sm">SMTP host<Input required value={senderForm.host} onChange={(event) => { updateSenderForm('host', event.target.value); setHostPreset('custom'); }} /></label>
 						<label className="space-y-1 text-sm">Port<Input type="number" min="1" max="65535" required value={senderForm.port} onChange={(event) => updateSenderForm('port', event.target.value)} /></label>
-						<label className="space-y-1 text-sm">App password<div className="relative"><Input type={showSenderPassword ? 'text' : 'password'} autoComplete="new-password" value={senderForm.pass} onChange={(event) => updateSenderForm('pass', event.target.value)} placeholder={senderForm.id ? 'Leave blank to keep current password' : 'Required'} className="pr-10" required={!senderForm.id} /><button type="button" onClick={() => setShowSenderPassword((visible) => !visible)} className="absolute inset-y-0 right-0 flex items-center px-3 text-muted-foreground hover:text-foreground" aria-label={showSenderPassword ? 'Hide password' : 'Show password'} aria-pressed={showSenderPassword}>{showSenderPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}</button></div></label>
+						<label className="space-y-1 text-sm">App password<Input type="password" autoComplete="new-password" value={senderForm.pass} onChange={(event) => updateSenderForm('pass', event.target.value)} placeholder={senderForm.id ? 'Leave blank to keep current password' : 'Required'} required={!senderForm.id} /></label>
 						{senderForm.id && <p className="text-xs text-muted-foreground sm:col-span-2 lg:col-span-3">A blank password keeps the existing credential.</p>}
 						<div className="flex gap-2 sm:col-span-2 lg:col-span-3"><Button type="submit" disabled={busySender || (!senderForm.id && senders.length >= 2)}><Save className="mr-2 h-4 w-4" />{senderForm.id ? 'Update account' : 'Save account'}</Button>{senderForm.id && <Button type="button" variant="outline" onClick={() => setSenderForm({ id: '', name: '', user: '', host: 'smtp.gmail.com', port: '587', pass: '' })}><X className="mr-2 h-4 w-4" />Cancel edit</Button>}</div>
 					</form>
@@ -476,8 +418,6 @@ export function EmailDrafts() {
 					<label className="mb-4 flex max-w-sm items-center gap-3 text-sm font-medium">Template mode<select className="h-10 min-w-0 flex-1 rounded-md border bg-background px-3 text-sm" value={mode} onChange={(event) => setMode(event.target.value as 'manual' | 'word')}><option value="manual">Write manually</option><option value="word">Upload Word (.docx)</option></select></label>
 					{mode === 'manual' ? <>
 						<textarea ref={textareaRef} value={draft} onChange={(event) => setDraft(event.target.value)} rows={12} className="w-full resize-y rounded-md border bg-background p-3 font-mono text-sm leading-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label="Manual email template" />
-						<div className="mt-3 flex flex-wrap gap-2"><Button type="button" variant="outline" onClick={() => insertPlaceholder()}><Plus className="mr-2 h-4 w-4" />Insert total placeholder</Button><Button type="button" variant="outline" onClick={() => setDraft(DEFAULT_DRAFT)}><RefreshCw className="mr-2 h-4 w-4" />Reset to default</Button><Button type="button" onClick={() => void saveDraft()} disabled={savingDraft}><Save className="mr-2 h-4 w-4" />Save manual draft</Button></div>
-						{draftMessage && <p className="mt-2 text-sm text-muted-foreground" role="status">{draftMessage}</p>}
 						<div className="mt-3 flex flex-wrap gap-2"><Button type="button" variant="outline" onClick={() => insertPlaceholder('{{name}}')}><Plus className="mr-2 h-4 w-4" />Insert name placeholder</Button><Button type="button" variant="outline" onClick={() => insertPlaceholder('{{TOTAL}}')}><Plus className="mr-2 h-4 w-4" />Insert total placeholder</Button><Button type="button" variant="outline" onClick={() => setDraft('')}><X className="mr-2 h-4 w-4" />Clear</Button></div>
 						<p className="mt-2 text-xs text-muted-foreground">Use {'{{name}}'} to personalize the message with each faculty member’s name.</p>
 					</> : <div className="rounded-md border border-dashed p-6 text-center">
@@ -490,12 +430,11 @@ export function EmailDrafts() {
 						<label className="inline-flex cursor-pointer items-center gap-2 rounded-md border bg-background px-3 py-2 text-sm font-medium hover:bg-muted"><Paperclip className="h-4 w-4" />Attach document<input className="sr-only" type="file" accept={DOCUMENT_ACCEPT} onChange={(event) => { setAttachment(event.currentTarget.files?.[0] || null); event.currentTarget.value = ''; }} /></label>
 						{attachment && <><span className="max-w-full truncate text-sm text-muted-foreground">{attachment.name} · {(attachment.size / 1024).toFixed(1)} KB</span><Button type="button" size="sm" variant="outline" onClick={() => setAttachment(null)}><X className="h-4 w-4" />Remove attachment</Button></>}
 					</div>
-					{!hasPlaceholder && <p className="mt-3 rounded-md border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">Total placeholder is optional. Without it, the email will be sent with the template content as written.</p>}
+					{!hasPlaceholder && <p className="mt-3 rounded-md border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200">This template has no supported total placeholder. Add {'{{TOTAL}}'} or three or more underscores before previewing and sending.</p>}
 				</section>
 
 				<section className="border-b pb-7">
-					<div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-lg font-semibold">C. Faculty data</h2><p className="text-sm text-muted-foreground">Excel or CSV; choose a worksheet when the workbook has multiple sheets.</p></div><div className="flex flex-wrap gap-2"><label className="inline-flex cursor-pointer items-center gap-2 rounded-md border bg-card px-3 py-2 text-sm font-medium hover:bg-muted"><Upload className="h-4 w-4" />Upload Excel / CSV<input className="sr-only" type="file" accept=".xlsx,.xls,.csv" onChange={(event) => { void uploadFaculty(event.target.files?.[0]); event.currentTarget.value = ''; }} /></label>{columns.length > 0 && <Button type="button" variant="outline" onClick={removeFaculty}><Trash2 className="h-4 w-4" />Remove</Button>}</div></div>
-					{facultyFile && facultySheets.length > 1 && <div className="mb-4 flex flex-wrap items-end gap-3 rounded-md border p-3"><label className="min-w-56 space-y-1 text-sm">Worksheet<select className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={facultySheet} onChange={(event) => setFacultySheet(event.target.value)}>{facultySheets.map((sheet) => <option key={sheet} value={sheet}>{sheet}</option>)}</select></label><Button type="button" onClick={() => void uploadFaculty(facultyFile, facultySheet)} disabled={!facultySheet}>Load worksheet</Button></div>}
+					<div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-lg font-semibold">C. Faculty data</h2><p className="text-sm text-muted-foreground">Excel or CSV, first worksheet only</p></div><div className="flex flex-wrap gap-2"><label className="inline-flex cursor-pointer items-center gap-2 rounded-md border bg-card px-3 py-2 text-sm font-medium hover:bg-muted"><Upload className="h-4 w-4" />Upload Excel / CSV<input className="sr-only" type="file" accept=".xlsx,.xls,.csv" onChange={(event) => { void uploadFaculty(event.target.files?.[0]); event.currentTarget.value = ''; }} /></label>{columns.length > 0 && <Button type="button" variant="outline" onClick={removeFaculty}><Trash2 className="h-4 w-4" />Remove</Button>}</div></div>
 					{columns.length > 0 && <div className="grid gap-3 sm:grid-cols-3">
 						{[['Name', nameColumn, setNameColumn], ['Email', emailColumn, setEmailColumn], ['Total', totalColumn, setTotalColumn]].map(([label, value, setter]) => <label key={String(label)} className="space-y-1 text-sm">{String(label)} column<select className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={String(value)} onChange={(event) => setMapping(setter as (value: string) => void, event.target.value)}><option value="">Not mapped</option>{columns.map((column, index) => <option key={`${column}-${index}`} value={index}>{column}</option>)}</select></label>)}
 					</div>}
@@ -522,13 +461,13 @@ export function EmailDrafts() {
 								const amountValid = parseAmount(recipient.total) !== null;
 								const preview = previewEntries.find((entry) => entry.rowId === recipient.rowId);
 								const result = sendResults[recipient.rowId];
-								return <tr key={recipient.rowId} className={!validAddress || (!amountValid && hasPlaceholder) ? 'bg-red-50/70 dark:bg-red-950/30' : ''}>
-									<td className="p-3 align-top"><Checkbox checked={selectedRows.includes(recipient.rowId)} disabled={!amountValid && hasPlaceholder} onCheckedChange={(checked) => toggleRow(recipient.rowId, checked === true)} aria-label={`Select ${recipient.name || `row ${Number(recipient.rowId) + 1}`}`} /></td>
+								return <tr key={recipient.rowId} className={!validAddress || !amountValid ? 'bg-red-50/70 dark:bg-red-950/30' : ''}>
+									<td className="p-3 align-top"><Checkbox checked={selectedRows.includes(recipient.rowId)} disabled={!amountValid} onCheckedChange={(checked) => toggleRow(recipient.rowId, checked === true)} aria-label={`Select ${recipient.name || `row ${Number(recipient.rowId) + 1}`}`} /></td>
 									<td className="p-3 align-top font-medium">{recipient.name || <span className="text-muted-foreground">Unnamed</span>}</td>
 									<td className="p-3 align-top"><span className={!validAddress ? 'font-medium text-red-700 dark:text-red-300' : ''}>{recipient.email || 'Missing email'}</span>{!validAddress && <p className="text-xs text-red-700 dark:text-red-300">Invalid or missing address</p>}</td>
-									<td className="p-3 align-top"><span className={!amountValid && hasPlaceholder ? 'font-medium text-red-700 dark:text-red-300' : ''}>{!hasPlaceholder ? 'Not used' : formatAmount(recipient.total)}</span></td>
-									<td className="p-3 align-top"><span className="capitalize">{result?.status || (!amountValid && hasPlaceholder ? 'Fix total' : !validAddress ? 'Will skip' : sendBusy ? 'Sending…' : 'Ready')}</span>{result?.message && <p className="max-w-48 text-xs text-muted-foreground">{result.message}</p>}</td>
-									<td className="max-w-[420px] p-3 align-top"><div className="max-h-40 overflow-auto rounded border bg-background p-3 text-xs leading-5" dangerouslySetInnerHTML={{ __html: preview?.html || (amountValid ? 'Preview pending' : currentTemplateHtml ? currentTemplateHtml.replace(/\{\{\s*name\s*\}\}/gi, escapeHtml(recipient.name || '')) : 'Add a template to preview email content.') }} /></td>
+									<td className="p-3 align-top"><span className={!amountValid ? 'font-medium text-red-700 dark:text-red-300' : ''}>{formatAmount(recipient.total)}</span></td>
+									<td className="p-3 align-top"><span className="capitalize">{result?.status || (!amountValid ? 'Fix total' : !validAddress ? 'Will skip' : sendBusy ? 'Sending…' : 'Ready')}</span>{result?.message && <p className="max-w-48 text-xs text-muted-foreground">{result.message}</p>}</td>
+									<td className="max-w-[420px] p-3 align-top"><div className="max-h-40 overflow-auto rounded border bg-background p-3 text-xs leading-5" dangerouslySetInnerHTML={{ __html: preview?.html || (amountValid ? 'Preview pending' : 'Map a valid Total column in section C') }} /></td>
 								</tr>;
 							})}
 							{!recipients.length && <tr><td colSpan={6} className="p-8 text-center text-muted-foreground">Upload a faculty spreadsheet to begin.</td></tr>}</tbody>
@@ -566,7 +505,7 @@ export function EmailDrafts() {
 			<Dialog open={confirmOpen} onOpenChange={(open) => !sendBusy && setConfirmOpen(open)}>
 				<DialogContent>
 					<DialogHeader><DialogTitle>Send Tea Post Card emails?</DialogTitle></DialogHeader>
-					<p className="text-sm text-muted-foreground">{selectedRecipients.length} selected recipient(s){hasPlaceholder ? ' with valid totals' : ''} will be processed from {selectedSender ? `${selectedSender.name} <${selectedSender.user}>` : 'the selected sender'}. {selectedInvalidTotalCount > 0 && `${selectedInvalidTotalCount} row(s) with invalid totals will be excluded. `}Invalid email addresses will be skipped.</p>
+					<p className="text-sm text-muted-foreground">{selectedRecipients.length} selected recipient(s) with valid totals will be processed from {selectedSender ? `${selectedSender.name} <${selectedSender.user}>` : 'the selected sender'}. {selectedInvalidTotalCount > 0 && `${selectedInvalidTotalCount} row(s) with invalid totals will be excluded. `}Invalid email addresses will be skipped.</p>
 					<div className="flex justify-end gap-2"><Button variant="outline" disabled={sendBusy} onClick={() => setConfirmOpen(false)}>Cancel</Button><Button disabled={sendBusy || !canSend || !selectedRecipients.length} onClick={() => void submitEmails(selectedRecipients, false)}>{sendBusy ? 'Sending...' : 'Confirm send'}</Button></div>
 				</DialogContent>
 			</Dialog>

@@ -16,8 +16,6 @@ router.use(authMiddleware);
 const PLACEHOLDER_REGEX = /_{3,}|\{\{\s*TOTAL\s*\}\}/i;
 const dataDirectory = path.join(__dirname, '../../data');
 const historyPath = path.join(dataDirectory, 'email-history.json');
-const draftPath = path.join(dataDirectory, 'email-draft.json');
-const defaultDraft = 'Dear {{name}},\n\nYour tea post card usage total is {{TOTAL}}.\n\nRegards';
 const maxUploadBytes = 10 * 1024 * 1024;
 const emailDocumentTypes: Record<string, string> = {
   '.pdf': 'application/pdf',
@@ -102,7 +100,7 @@ interface RecipientInput {
   total: number;
 }
 
-function validateRecipients(value: unknown, requireTotal = true): RecipientInput[] {
+function validateRecipients(value: unknown): RecipientInput[] {
   if (!Array.isArray(value) || value.length === 0 || value.length > 1000) throw new RequestError(400, 'Recipients must be a non-empty list of at most 1,000 rows.');
   return value.map((recipient) => {
     if (!recipient || typeof recipient !== 'object' || Array.isArray(recipient)) throw new RequestError(400, 'Recipient rows must be objects.');
@@ -111,7 +109,7 @@ function validateRecipients(value: unknown, requireTotal = true): RecipientInput
     const email = row.email === undefined || row.email === null ? '' : row.email;
     if (typeof name !== 'string' || name.length > 200 || typeof email !== 'string' || email.length > 320) throw new RequestError(400, 'Recipient names or email addresses are invalid.');
     if (row.rowId !== undefined && (typeof row.rowId !== 'string' || row.rowId.length > 100)) throw new RequestError(400, 'Recipient row ID is invalid.');
-    return { rowId: row.rowId as string | undefined, name, email: email.trim(), total: requireTotal ? parseTotal(row.total) : 0 };
+    return { rowId: row.rowId as string | undefined, name, email: email.trim(), total: parseTotal(row.total) };
   });
 }
 
@@ -120,10 +118,10 @@ function validateTemplate(value: unknown): string {
   return sanitizeHtml(value);
 }
 
-function renderRecipient(template: string, total: number, name = ''): string {
+function renderRecipient(template: string, total: number): string {
   const amount = `₹${total.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}/-`;
   const replacement = `<strong>${escapeHtml(amount)}</strong>`;
-  let html = template.replace(/\{\{\s*name\s*\}\}/gi, escapeHtml(name));
+  let html = template;
   while (hasPlaceholder(html)) html = html.replace(PLACEHOLDER_REGEX, replacement);
   return html;
 }
@@ -199,10 +197,10 @@ router.post('/faculty', (req, res, next) => upload.single('file')(req, res, (err
   if (!req.file || !['.xlsx', '.xls', '.csv'].includes(path.extname(req.file.originalname).toLowerCase())) return res.status(400).json({ message: 'Upload an .xlsx, .xls, or .csv file.' });
   try {
     const workbook = XLSX.read(req.file.buffer, { type: 'buffer', cellFormula: false });
-    const sheetName = typeof req.body?.sheetName === 'string' ? req.body.sheetName : workbook.SheetNames[0];
-    if (!sheetName || !workbook.SheetNames.includes(sheetName)) return res.status(400).json({ message: 'Select a valid worksheet from the uploaded file.' });
-    const matrix = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[sheetName], { header: 1, defval: '', raw: true });
-    if (!matrix.length) return res.status(400).json({ message: `The worksheet "${sheetName}" is empty.` });
+    const firstSheet = workbook.SheetNames[0];
+    if (!firstSheet) return res.status(400).json({ message: 'The uploaded file has no worksheets.' });
+    const matrix = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[firstSheet], { header: 1, defval: '', raw: true });
+    if (!matrix.length) return res.status(400).json({ message: 'The first worksheet is empty.' });
     const header = matrix[0];
     const columns = header.map((cell, index) => String(cell ?? '').trim() || `Column ${index + 1}`);
     const rows = matrix.slice(1).filter((row) => row.some((cell) => cell !== '' && cell !== null && cell !== undefined)).map((row) =>
@@ -223,7 +221,7 @@ router.post('/preview', (req, res) => {
     const recipients = validateRecipients(req.body?.recipients);
     return res.json({
       hasPlaceholder: hasPlaceholder(templateHtml),
-      recipients: recipients.map((recipient) => ({ ...recipient, html: renderRecipient(templateHtml, recipient.total, recipient.name) })),
+      recipients: recipients.map((recipient) => ({ ...recipient, html: renderRecipient(templateHtml, recipient.total) })),
     });
   } catch (error) {
     return fail(res, error, 'Could not create the email preview.');
@@ -333,6 +331,7 @@ router.post('/senders/:id/verify', async (req, res) => {
 router.post('/send', (req, res, next) => emailAttachmentUpload.single('attachment')(req, res, (error) => uploadError(error, req, res, next)), async (req, res) => {
   try {
     const templateHtml = validateTemplate(req.body?.templateHtml);
+    if (!hasPlaceholder(templateHtml)) throw new RequestError(400, 'The template must include {{TOTAL}} or at least three underscores.');
     const subject = req.body?.subject;
     const senderId = req.body?.senderId;
     const kind = req.body?.kind === undefined ? 'faculty' : req.body.kind;
@@ -347,7 +346,7 @@ router.post('/send', (req, res, next) => emailAttachmentUpload.single('attachmen
         throw new RequestError(400, 'Recipient data is invalid.');
       }
     }
-    const recipients = validateRecipients(recipientData, hasPlaceholder(templateHtml));
+    const recipients = validateRecipients(recipientData);
     const sender = readSenders().find((entry) => entry.id === senderId);
     if (!sender) throw new RequestError(404, 'Sender account was not found.');
     const uploadedAttachment = req.file;
@@ -385,7 +384,7 @@ router.post('/send', (req, res, next) => emailAttachmentUpload.single('attachmen
             from: { name: sender.name, address: sender.user },
             to: recipient.email,
             subject: subject.trim(),
-            html: renderRecipient(templateHtml, recipient.total, recipient.name),
+            html: renderRecipient(templateHtml, recipient.total),
             ...(uploadedAttachment && attachment ? {
               attachments: [{ filename: attachment.fileName, content: uploadedAttachment.buffer, contentType: attachment.contentType }],
             } : {}),
