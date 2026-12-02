@@ -68,6 +68,78 @@ function renderString(v: any): string {
   return String(v);
 }
 
+function cleanCandidateName(value: unknown): string {
+  return String(value || '')
+    .trim()
+    .replace(/^[\u201c\u201d"'\u2018\u2019]+|[\u201c\u201d"'\u2018\u2019]+$/g, '')
+    .trim();
+}
+
+function removeCandidateNameQuotes(xml: string, candidateName: string): string {
+  if (!candidateName) return xml;
+  const quoteCharacters = new Set(['"', "'", '\u201c', '\u201d', '\u2018', '\u2019']);
+  const decodeXml = (text: string) => text.replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (entity, value: string) => {
+    if (value[0] === '#') {
+      const codePoint = value[1].toLowerCase() === 'x'
+        ? Number.parseInt(value.slice(2), 16)
+        : Number.parseInt(value.slice(1), 10);
+      return String.fromCodePoint(codePoint);
+    }
+    return { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }[value.toLowerCase()] || entity;
+  });
+  const encodeXml = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+  return xml.replace(/<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g, (paragraph) => {
+    const textRegex = /(<w:t(?:\s[^>]*)?>)([\s\S]*?)(<\/w:t>)/g;
+    const segments: Array<{ start: number; end: number; contentStart: number; contentEnd: number; text: string }> = [];
+    let combinedText = '';
+    for (const textNode of paragraph.matchAll(textRegex)) {
+      const text = decodeXml(textNode[2]);
+      const start = combinedText.length;
+      combinedText += text;
+      const offset = textNode.index ?? 0;
+      segments.push({
+        start,
+        end: combinedText.length,
+        contentStart: offset + textNode[1].length,
+        contentEnd: offset + textNode[0].length - textNode[3].length,
+        text,
+      });
+    }
+
+    const quoteOffsets = new Set<number>();
+    let searchFrom = 0;
+    const normalizedText = combinedText.toLocaleLowerCase();
+    const normalizedName = candidateName.toLocaleLowerCase();
+    while (searchFrom < normalizedText.length) {
+      const nameStart = normalizedText.indexOf(normalizedName, searchFrom);
+      if (nameStart < 0) break;
+      const nameEnd = nameStart + candidateName.length;
+      let left = nameStart - 1;
+      let right = nameEnd;
+      while (left >= 0 && /\s/.test(combinedText[left])) left--;
+      while (right < combinedText.length && /\s/.test(combinedText[right])) right++;
+      if (left >= 0 && quoteCharacters.has(combinedText[left])) quoteOffsets.add(left);
+      if (right < combinedText.length && quoteCharacters.has(combinedText[right])) quoteOffsets.add(right);
+      searchFrom = nameEnd;
+    }
+    if (!quoteOffsets.size) return paragraph;
+
+    let result = paragraph;
+    for (const segment of [...segments].sort((a, b) => b.contentStart - a.contentStart)) {
+      const localOffsets = [...quoteOffsets]
+        .filter((offset) => offset >= segment.start && offset < segment.end)
+        .map((offset) => offset - segment.start)
+        .sort((a, b) => b - a);
+      if (!localOffsets.length) continue;
+      let text = segment.text;
+      for (const offset of localOffsets) text = text.slice(0, offset) + text.slice(offset + 1);
+      result = result.slice(0, segment.contentStart) + encodeXml(text) + result.slice(segment.contentEnd);
+    }
+    return result;
+  });
+}
+
 function toSnakeCase(value: string): string {
   return String(value)
     .replace(/([A-Z])/g, '_$1')
@@ -503,10 +575,13 @@ async function renderCandidateDocx(candidate: Candidate, templateId: string, use
 
   const templateData = (savedTemplate.templateData || {}) as Record<string, any>;
   const fieldMapping = (savedTemplate.fieldMapping || {}) as Record<string, string>;
+  const cleanName = cleanCandidateName(candidate.name);
   const candidateValues: Record<string, any> = {
-    candidateName: String(candidate.name || '').trim(),
-    name: String(candidate.name || '').trim(),
+    candidateName: cleanName,
+    name: cleanName,
     applicationNumber: String(candidate.applicationNumber || '').trim(),
+    appNo: String(candidate.applicationNumber || '').trim(),
+    appNumber: String(candidate.applicationNumber || '').trim(),
     position: String(candidate.position || '').trim(),
     email: String(candidate.email || '').trim(),
     mobile: String(candidate.mobile || '').trim(),
@@ -530,7 +605,15 @@ async function renderCandidateDocx(candidate: Candidate, templateId: string, use
     nullGetter: () => '',
   });
   doc.render(buildPlaceholderValues(rawValues));
-  return doc.getZip().generate({ type: 'nodebuffer', compression: 'DEFLATE' });
+  const renderedZip = doc.getZip();
+  for (const name of Object.keys(renderedZip.files).filter((entry) =>
+    /^word\/(document|header\d+|footer\d+)\.xml$/.test(entry)
+  )) {
+    const xml = renderedZip.file(name)?.asText() || '';
+    const normalizedXml = removeCandidateNameQuotes(xml, cleanName);
+    if (normalizedXml !== xml) renderedZip.file(name, normalizedXml);
+  }
+  return renderedZip.generate({ type: 'nodebuffer', compression: 'DEFLATE' });
 }
 
 export async function generateCandidatePdfBuffer(applicationNumber: string, userId: string): Promise<Buffer> {

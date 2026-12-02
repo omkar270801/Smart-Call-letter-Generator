@@ -1,8 +1,8 @@
 import * as XLSX from 'xlsx';
 
 const HEADER_ALIASES: Record<string, string[]> = {
-  applicationNumber: ['application number', 'app number', 'app no', 'appno', 'application no', 'applicationnumber', 'registration no', 'registration number', 'reg no', 'regno', 'application #', 'app #'],
-  name: ['candidate name', 'applicant name', 'full name', 'name'],
+  applicationNumber: ['application number', 'app number', 'app no', 'app no.', 'appno', 'application no', 'application no.', 'applicationnumber', 'registration no', 'registration no.', 'registration number', 'reg no', 'regno', 'application #', 'app #'],
+  name: ['candidate name', 'candidate name.', 'applicant name', 'full name', 'name'],
   email: ['email', 'email address', 'email id', 'emailid', 'e-mail', 'e-mail id'],
   mobile: ['mobile number', 'mobile', 'mobile no', 'phone', 'phone number', 'contact number'],
   position: ['position', 'area', 'role', 'job title', 'designation', 'post applied'],

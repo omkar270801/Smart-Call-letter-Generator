@@ -17,7 +17,7 @@ function normalizeKey(key: string): string {
 }
 
 const FIELD_ALIASES: Record<string, string[]> = {
-  applicationNumber: ['application number', 'app number', 'app no', 'appno', 'application no', 'applicationnumber', 'registration no', 'registration number', 'reg no', 'regno', 'application #', 'app #', 'application no.'],
+  applicationNumber: ['application number', 'app number', 'app no', 'appno', 'application no', 'applicationnumber', 'registration no', 'registration number', 'reg no', 'regno', 'application #', 'app #', 'application no.', 'app no.', 'registration no.'],
   name: ['candidate name', 'applicant name', 'full name', 'name'],
   email: ['email', 'email address', 'email id', 'emailid', 'e-mail', 'e-mail id'],
   mobile: ['mobile number', 'mobile', 'mobile no', 'phone', 'phone number', 'contact number'],

@@ -12,7 +12,7 @@ const EMAIL_PATTERN = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 const DOCUMENT_ACCEPT = '.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.rtf,.odt,.ods,.odp,.csv';
 
 type Sender = { id: string; name: string; user: string; host: string; port: number };
-type FacultyRow = { rowId: string; name: string; email: string; total: unknown };
+type FacultyRow = { rowId: string; name: string; email: string; designation: string; mobile: string; group: string; total: unknown };
 type PreviewEntry = { rowId: string; html: string };
 type EmailAttachment = { id: string; fileName: string; contentType: string; size: number };
 type SendResult = { rowId?: string; email: string; status: 'sent' | 'failed' | 'skipped'; message: string };
@@ -59,10 +59,15 @@ export function EmailDrafts() {
 	const [attachment, setAttachment] = useState<File | null>(null);
 	const [attachmentUrl, setAttachmentUrl] = useState('');
 	const [templateMessage, setTemplateMessage] = useState('');
+	const [draftMessage, setDraftMessage] = useState('');
+	const [draftSaving, setDraftSaving] = useState(false);
 	const [columns, setColumns] = useState<string[]>([]);
 	const [rawRows, setRawRows] = useState<unknown[][]>([]);
 	const [nameColumn, setNameColumn] = useState('');
 	const [emailColumn, setEmailColumn] = useState('');
+	const [designationColumn, setDesignationColumn] = useState('');
+	const [mobileColumn, setMobileColumn] = useState('');
+	const [groupColumn, setGroupColumn] = useState('');
 	const [totalColumn, setTotalColumn] = useState('');
 	const [facultyMessage, setFacultyMessage] = useState('');
 	const [subject, setSubject] = useState('Tea Post Card Usage as on 31.08.2026');
@@ -96,8 +101,11 @@ export function EmailDrafts() {
 		rowId: String(index),
 		name: nameColumn === '' ? '' : String(row[Number(nameColumn)] ?? '').trim(),
 		email: emailColumn === '' ? '' : String(row[Number(emailColumn)] ?? '').trim(),
+		designation: designationColumn === '' ? '' : String(row[Number(designationColumn)] ?? '').trim(),
+		mobile: mobileColumn === '' ? '' : String(row[Number(mobileColumn)] ?? '').trim(),
+		group: groupColumn === '' ? '' : String(row[Number(groupColumn)] ?? '').trim(),
 		total: totalColumn === '' ? '' : row[Number(totalColumn)] ?? '',
-	})), [rawRows, nameColumn, emailColumn, totalColumn]);
+	})), [rawRows, nameColumn, emailColumn, designationColumn, mobileColumn, groupColumn, totalColumn]);
 	const currentTemplateHtml = mode === 'manual' ? textToHtml(draft) : templateHtml;
 	const hasPlaceholder = PLACEHOLDER_REGEX.test(currentTemplateHtml);
 	const hasTotalColumn = totalColumn !== '';
@@ -113,6 +121,28 @@ export function EmailDrafts() {
 			setSenderId((current) => current || response.data[0]?.id || '');
 		} catch (error) {
 			setSenderMessage(errorMessage(error));
+		}
+	}
+
+	async function loadTemplateDraft() {
+		try {
+			const response = await api.get('/email-drafts/template-draft');
+			setDraft(response.data.draft);
+		} catch (error) {
+			setDraftMessage(errorMessage(error));
+		}
+	}
+
+	async function saveTemplateDraft() {
+		setDraftSaving(true);
+		setDraftMessage('');
+		try {
+			await api.post('/email-drafts/template-draft', { draft });
+			setDraftMessage('Email template saved.');
+		} catch (error) {
+			setDraftMessage(errorMessage(error));
+		} finally {
+			setDraftSaving(false);
 		}
 	}
 
@@ -180,6 +210,7 @@ export function EmailDrafts() {
 	useEffect(() => {
 		void loadSenders();
 		void loadHistory();
+		void loadTemplateDraft();
 	}, []);
 
 	useEffect(() => {
@@ -316,6 +347,9 @@ export function EmailDrafts() {
 			setRawRows(response.data.rows);
 			setNameColumn(inferColumn(response.data.columns, /name|faculty/i));
 			setEmailColumn(inferColumn(response.data.columns, /e-?mail/i));
+			setDesignationColumn(inferColumn(response.data.columns, /designation|position|title|role/i));
+			setMobileColumn(inferColumn(response.data.columns, /mobile|phone|contact/i));
+			setGroupColumn(inferColumn(response.data.columns, /group|department|dept|category/i));
 			setTotalColumn(inferColumn(response.data.columns, /total|usage|amount|tea.?post/i));
 			setSelectedRows(response.data.rows.map((_row: unknown[], index: number) => String(index)));
 			setSendResults({});
@@ -330,6 +364,9 @@ export function EmailDrafts() {
 		setRawRows([]);
 		setNameColumn('');
 		setEmailColumn('');
+		setDesignationColumn('');
+		setMobileColumn('');
+		setGroupColumn('');
 		setTotalColumn('');
 		setSelectedRows([]);
 		setSendResults({});
@@ -419,8 +456,9 @@ export function EmailDrafts() {
 					<label className="mb-4 flex max-w-sm items-center gap-3 text-sm font-medium">Template mode<select className="h-10 min-w-0 flex-1 rounded-md border bg-background px-3 text-sm" value={mode} onChange={(event) => setMode(event.target.value as 'manual' | 'word')}><option value="manual">Write manually</option><option value="word">Upload Word (.docx)</option></select></label>
 					{mode === 'manual' ? <>
 						<textarea ref={textareaRef} value={draft} onChange={(event) => setDraft(event.target.value)} rows={12} className="w-full resize-y rounded-md border bg-background p-3 font-mono text-sm leading-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label="Manual email template" />
-						<div className="mt-3 flex flex-wrap gap-2"><Button type="button" variant="outline" onClick={() => insertPlaceholder('{{name}}')}><Plus className="mr-2 h-4 w-4" />Insert name placeholder</Button><Button type="button" variant="outline" onClick={() => insertPlaceholder('{{TOTAL}}')}><Plus className="mr-2 h-4 w-4" />Insert total placeholder</Button><Button type="button" variant="outline" onClick={() => setDraft('')}><X className="mr-2 h-4 w-4" />Clear</Button></div>
-						<p className="mt-2 text-xs text-muted-foreground">Use {'{{name}}'} to personalize the message with each faculty member’s name.</p>
+						<div className="mt-3 flex flex-wrap gap-2"><Button type="button" variant="outline" onClick={() => insertPlaceholder('{{name}}')}><Plus className="mr-2 h-4 w-4" />Insert name placeholder</Button><Button type="button" variant="outline" onClick={() => insertPlaceholder('{{email}}')}><Plus className="mr-2 h-4 w-4" />Insert email placeholder</Button><Button type="button" variant="outline" onClick={() => insertPlaceholder('{{designation}}')}><Plus className="mr-2 h-4 w-4" />Insert designation placeholder</Button><Button type="button" variant="outline" onClick={() => insertPlaceholder('{{mobile}}')}><Plus className="mr-2 h-4 w-4" />Insert mobile number placeholder</Button><Button type="button" variant="outline" onClick={() => insertPlaceholder('{{group}}')}><Plus className="mr-2 h-4 w-4" />Insert group placeholder</Button><Button type="button" variant="outline" onClick={() => insertPlaceholder('{{TOTAL}}')}><Plus className="mr-2 h-4 w-4" />Insert total placeholder</Button><Button type="button" variant="outline" onClick={() => setDraft('')}><X className="mr-2 h-4 w-4" />Clear</Button><Button type="button" onClick={() => void saveTemplateDraft()} disabled={draftSaving}><Save className="mr-2 h-4 w-4" />{draftSaving ? 'Saving...' : 'Save template'}</Button></div>
+						<p className="mt-2 text-xs text-muted-foreground">Use {'{{name}}'}, {'{{email}}'}, {'{{designation}}'}, {'{{mobile}}'}, and {'{{group}}'} to personalize the message with mapped faculty data.</p>
+						{draftMessage && <p className="mt-2 text-sm text-muted-foreground" role="status">{draftMessage}</p>}
 					</> : <div className="rounded-md border border-dashed p-6 text-center">
 						<div className="flex flex-wrap items-center justify-center gap-2"><label className="inline-flex cursor-pointer items-center gap-2 rounded-md border bg-background px-4 py-2 text-sm font-medium hover:bg-muted"><FileUp className="h-4 w-4" />Choose Word document<input className="sr-only" type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" onChange={(event) => { void uploadTemplate(event.target.files?.[0]); event.currentTarget.value = ''; }} /></label>{templateHtml && <Button type="button" variant="outline" onClick={removeTemplate}><Trash2 className="h-4 w-4" />Remove</Button>}</div>
 						<p className="mt-2 text-sm text-muted-foreground">Upload a .docx file, converted on the server for safe preview.</p>
@@ -437,7 +475,7 @@ export function EmailDrafts() {
 				<section className="border-b pb-7">
 					<div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-lg font-semibold">C. Faculty data</h2><p className="text-sm text-muted-foreground">Excel or CSV, first worksheet only</p></div><div className="flex flex-wrap gap-2"><label className="inline-flex cursor-pointer items-center gap-2 rounded-md border bg-card px-3 py-2 text-sm font-medium hover:bg-muted"><Upload className="h-4 w-4" />Upload Excel / CSV<input className="sr-only" type="file" accept=".xlsx,.xls,.csv" onChange={(event) => { void uploadFaculty(event.target.files?.[0]); event.currentTarget.value = ''; }} /></label>{columns.length > 0 && <Button type="button" variant="outline" onClick={removeFaculty}><Trash2 className="h-4 w-4" />Remove</Button>}</div></div>
 					{columns.length > 0 && <div className="grid gap-3 sm:grid-cols-3">
-						{[['Name', nameColumn, setNameColumn], ['Email', emailColumn, setEmailColumn], ['Total', totalColumn, setTotalColumn]].map(([label, value, setter]) => <label key={String(label)} className="space-y-1 text-sm">{String(label)} column<select className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={String(value)} onChange={(event) => setMapping(setter as (value: string) => void, event.target.value)}><option value="">Not mapped</option>{columns.map((column, index) => <option key={`${column}-${index}`} value={index}>{column}</option>)}</select></label>)}
+						{[['Name', nameColumn, setNameColumn], ['Email', emailColumn, setEmailColumn], ['Designation', designationColumn, setDesignationColumn], ['Mobile number', mobileColumn, setMobileColumn], ['Group', groupColumn, setGroupColumn], ['Total', totalColumn, setTotalColumn]].map(([label, value, setter]) => <label key={String(label)} className="space-y-1 text-sm">{String(label)} column<select className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={String(value)} onChange={(event) => setMapping(setter as (value: string) => void, event.target.value)}><option value="">Not mapped</option>{columns.map((column, index) => <option key={`${column}-${index}`} value={index}>{column}</option>)}</select></label>)}
 					</div>}
 					  {facultyMessage && <p className="mt-2 text-sm text-muted-foreground" role="status">{facultyMessage}</p>}
 					{!!recipients.length && <p className="mt-2 text-sm text-muted-foreground">{recipients.length} rows · {validRecipients.length} with valid email{hasTotalColumn ? ' and total' : ''}</p>}
@@ -505,7 +543,7 @@ export function EmailDrafts() {
 			</div>
 			<Dialog open={confirmOpen} onOpenChange={(open) => !sendBusy && setConfirmOpen(open)}>
 				<DialogContent>
-					<DialogHeader><DialogTitle>Send Tea Post Card emails?</DialogTitle></DialogHeader>
+					<DialogHeader><DialogTitle>{subject.trim() ? `Send "${subject.trim()}"?` : 'Send emails?'}</DialogTitle></DialogHeader>
 					<p className="text-sm text-muted-foreground">{selectedRecipients.length} selected recipient(s){hasTotalColumn ? ' with valid totals' : ''} will be processed from {selectedSender ? `${selectedSender.name} <${selectedSender.user}>` : 'the selected sender'}. {selectedInvalidTotalCount > 0 && `${selectedInvalidTotalCount} row(s) with invalid totals will be excluded. `}Invalid email addresses will be skipped.</p>
 					<div className="flex justify-end gap-2"><Button variant="outline" disabled={sendBusy} onClick={() => setConfirmOpen(false)}>Cancel</Button><Button disabled={sendBusy || !canSend || !selectedRecipients.length} onClick={() => void submitEmails(selectedRecipients, false)}>{sendBusy ? 'Sending...' : 'Confirm send'}</Button></div>
 				</DialogContent>

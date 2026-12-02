@@ -8,7 +8,10 @@ import Docxtemplater from 'docxtemplater';
 import { prisma } from '../lib/prisma';
 import { AuthRequest, authMiddleware } from '../middleware/auth';
 import { resolveTemplatePath } from '../lib/templatePath';
-import { normalizeApplicationNumberPlaceholder } from '../lib/wordTemplate';
+import {
+  normalizeApplicationNumberPlaceholder,
+  normalizeCandidatePlaceholders,
+} from '../lib/wordTemplate';
 
 const router = Router();
 
@@ -204,6 +207,11 @@ router.post(
 
       try {
         normalized = normalizeApplicationNumberPlaceholder(uploadedBuffer);
+        const candidateNormalized = normalizeCandidatePlaceholders(normalized.buffer);
+        normalized = {
+          buffer: candidateNormalized,
+          changed: normalized.changed || candidateNormalized !== normalized.buffer,
+        };
         placeholders = detectPlaceholders(normalized.buffer);
       } catch {
         fs.unlink(req.file.path, () => undefined);
@@ -326,7 +334,7 @@ router.post(
      const sample: Record<string, string> = {
   ...templateData,
 
-  candidateName: '',
+  candidateName: String(templateData.candidateName || 'Aashesh Pareek'),
   // Show a representative value in the template editor so wrappers such as
   // `[{{applicationNumber}}]` are visible as a complete pair of brackets.
   applicationNumber: String(templateData.applicationNumber || 'IIMM-JA-GA-00126'),
@@ -345,9 +353,10 @@ router.post(
         ])
       );
 
-      const previewTemplate = normalizeApplicationNumberPlaceholder(fs.readFileSync(filePath));
+      const applicationNormalized = normalizeApplicationNumberPlaceholder(fs.readFileSync(filePath));
+      const previewTemplateBuffer = normalizeCandidatePlaceholders(applicationNormalized.buffer);
       const doc = new Docxtemplater(
-        new PizZip(previewTemplate.buffer),
+        new PizZip(previewTemplateBuffer),
         {
           paragraphLoop: true,
           linebreaks: true,

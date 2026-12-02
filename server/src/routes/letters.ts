@@ -1,6 +1,5 @@
 import { Router, Response } from 'express';
 import { randomUUID } from 'crypto';
-import os from 'os';
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
@@ -27,7 +26,7 @@ const getMammoth = (): typeof mammothType => {
 import puppeteer from 'puppeteer';
 import { prisma } from '../lib/prisma';
 import { AuthRequest, authMiddleware } from '../middleware/auth';
-import { generateCandidatePdfBuffer, generateLettersByApplications, convertDocxToPdf } from '../lib/generator';
+import { generateCandidatePdfBuffer, generateLettersByApplications } from '../lib/generator';
 
 function serializeError(error: unknown): string {
   try {
@@ -546,50 +545,13 @@ router.get('/:id/pdf', async (req: AuthRequest, res: Response) => {
       where: { id: String(req.params.id) },
     });
     if (!letter || letter.createdBy !== req.userId) return res.status(404).json({ message: 'Letter not found' });
-    // Only allow Word-template driven generation. If the letter already has generated PDF/Docx, serve it.
     if (!letter.templateId) {
       return res.status(400).json({ message: 'This letter was not generated from a Word template. Generate using a saved template first.' });
     }
 
-    // Ensure template exists and regenerate if generated files are missing
     const template = await prisma.recruitmentTemplate.findFirst({ where: { id: letter.templateId, createdBy: req.userId as string } });
     if (!template) return res.status(404).json({ message: 'Associated template not found' });
 
-    // A generated DOCX is the layout source of truth. Re-export it so older
-    // letters also benefit from the table-width preserving PDF converter.
-    if (letter.generatedPdfPath && !letter.generatedDocxPath) {
-      const pdfFilePath = resolveUploadPath(letter.generatedPdfPath);
-      if (pdfFilePath && fs.existsSync(pdfFilePath)) {
-        const buffer = fs.readFileSync(pdfFilePath);
-        res.setHeader('Content-Type', 'application/pdf');
-        res.setHeader('Content-Disposition', `attachment; filename="CallLetter_${letter.applicationNumber || letter.id}.pdf"`);
-        res.setHeader('Content-Length', buffer.length);
-        return res.send(buffer);
-      }
-    }
-
-    // If a generated DOCX exists, convert it on-the-fly and return
-    if (letter.generatedDocxPath) {
-      const docxFilePath = resolveUploadPath(letter.generatedDocxPath);
-      if (docxFilePath && fs.existsSync(docxFilePath)) {
-        const tempPdfPath = path.join(os.tmpdir(), `call-letter-${Date.now()}-${letter.id}.pdf`);
-        try {
-          await convertDocxToPdf(docxFilePath, tempPdfPath);
-          const buffer = fs.readFileSync(tempPdfPath);
-          res.setHeader('Content-Type', 'application/pdf');
-          res.setHeader('Content-Disposition', `attachment; filename="CallLetter_${letter.applicationNumber || letter.id}.pdf"`);
-          res.setHeader('Content-Length', buffer.length);
-          res.send(buffer);
-          fs.unlink(tempPdfPath, () => undefined);
-          return;
-        } catch (pdfErr) {
-          console.warn('DOCX-to-PDF conversion failed:', pdfErr);
-          return res.status(500).json({ message: 'Failed to convert DOCX to PDF', error: String(pdfErr) });
-        }
-      }
-    }
-
-    // As a last step, regenerate the letter using the saved template and serve the newly created file
     try {
       const buffer = await generateCandidatePdfBuffer(letter.applicationNumber, req.userId as string);
       res.setHeader('Content-Type', 'application/pdf');

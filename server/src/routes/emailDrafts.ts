@@ -100,6 +100,9 @@ interface RecipientInput {
   rowId?: string;
   name: string;
   email: string;
+  designation: string;
+  mobile: string;
+  group: string;
 	total: number | null;
 }
 
@@ -110,9 +113,12 @@ function validateRecipients(value: unknown): RecipientInput[] {
     const row = recipient as Record<string, unknown>;
     const name = row.name === undefined || row.name === null ? '' : row.name;
     const email = row.email === undefined || row.email === null ? '' : row.email;
-    if (typeof name !== 'string' || name.length > 200 || typeof email !== 'string' || email.length > 320) throw new RequestError(400, 'Recipient names or email addresses are invalid.');
+    const designation = row.designation === undefined || row.designation === null ? '' : row.designation;
+    const mobile = row.mobile === undefined || row.mobile === null ? '' : row.mobile;
+    const group = row.group === undefined || row.group === null ? '' : row.group;
+    if (typeof name !== 'string' || name.length > 200 || typeof email !== 'string' || email.length > 320 || typeof designation !== 'string' || designation.length > 200 || typeof mobile !== 'string' || mobile.length > 100 || typeof group !== 'string' || group.length > 200) throw new RequestError(400, 'Recipient names, contact details, group, or email addresses are invalid.');
     if (row.rowId !== undefined && (typeof row.rowId !== 'string' || row.rowId.length > 100)) throw new RequestError(400, 'Recipient row ID is invalid.');
-    return { rowId: row.rowId as string | undefined, name, email: email.trim(), total: parseTotal(row.total) };
+    return { rowId: row.rowId as string | undefined, name, email: email.trim(), designation, mobile, group, total: parseTotal(row.total) };
   });
 }
 
@@ -121,10 +127,20 @@ function validateTemplate(value: unknown): string {
   return sanitizeHtml(value);
 }
 
-function renderRecipient(template: string, total: number | null): string {
+function renderRecipient(template: string, recipient: RecipientInput): string {
+  const personalFields: Record<string, string> = {
+    name: recipient.name,
+    email: recipient.email,
+    designation: recipient.designation,
+    mobile: recipient.mobile,
+    group: recipient.group,
+  };
+  let html = template.replace(/\{\{\s*(name|email|designation|mobile|group)\s*\}\}/gi, (_placeholder, field: string) =>
+    escapeHtml(personalFields[field.toLowerCase()])
+  );
+  const { total } = recipient;
 	const amount = total === null ? '' : `₹${total.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}/-`;
 	const replacement = total === null ? '' : `<strong>${escapeHtml(amount)}</strong>`;
-  let html = template;
   while (hasPlaceholder(html)) html = html.replace(PLACEHOLDER_REGEX, replacement);
   return html;
 }
@@ -224,7 +240,7 @@ router.post('/preview', (req, res) => {
     const recipients = validateRecipients(req.body?.recipients);
     return res.json({
       hasPlaceholder: hasPlaceholder(templateHtml),
-      recipients: recipients.map((recipient) => ({ ...recipient, html: renderRecipient(templateHtml, recipient.total) })),
+      recipients: recipients.map((recipient) => ({ ...recipient, html: renderRecipient(templateHtml, recipient) })),
     });
   } catch (error) {
     return fail(res, error, 'Could not create the email preview.');
@@ -386,7 +402,7 @@ router.post('/send', (req, res, next) => emailAttachmentUpload.single('attachmen
             from: { name: sender.name, address: sender.user },
             to: recipient.email,
             subject: subject.trim(),
-            html: renderRecipient(templateHtml, recipient.total),
+            html: renderRecipient(templateHtml, recipient),
             ...(uploadedAttachment && attachment ? {
               attachments: [{ filename: attachment.fileName, content: uploadedAttachment.buffer, contentType: attachment.contentType }],
             } : {}),
