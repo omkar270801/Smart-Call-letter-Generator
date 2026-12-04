@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, useRef, useMemo } from 'react';
-import { Upload, Search, Mail, Edit, Eye, FileDown, Download, ChevronDown, FileSpreadsheet, Sparkles, Loader2, Trash2, Paperclip, X } from 'lucide-react';
+import { Upload, Search, Mail, Edit, FileDown, Download, ChevronDown, FileSpreadsheet, Sparkles, Loader2, Trash2, Paperclip, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { candidatesApi, lettersApi, emailApi, templatesApi } from '@/lib/api';
@@ -421,44 +421,26 @@ export function CandidatesPage() {
   const [editError, setEditError] = useState('');
   const [deletingCandidateId, setDeletingCandidateId] = useState<string | null>(null);
 
-  const handlePreview = (c: Candidate) => {
+  const handleDownloadPDF = async (c: Candidate) => {
     if (!c.callLetterGenerated) {
       if (confirm('No call letter generated yet. Generate one now?')) {
         openGenerationDialog('filtered', c.applicationNumber);
       }
       return;
     }
-    void handleDownloadPDF(c, true);
-  };
-
-  const handleDownloadPDF = async (c: Candidate, openPreview = false) => {
-    if (!c.callLetterGenerated) {
-      if (confirm('No call letter generated yet. Generate one now?')) {
-        openGenerationDialog('filtered', c.applicationNumber);
-      }
-      return;
-    }
-    const previewWindow = openPreview ? window.open('about:blank', '_blank') : null;
     try {
       const res = await lettersApi.downloadCandidatePdf(c.applicationNumber);
       const blob = res.data;
       const url = URL.createObjectURL(blob);
-      if (previewWindow) {
-        previewWindow.opener = null;
-        previewWindow.location.href = url;
-        setTimeout(() => URL.revokeObjectURL(url), 60000);
-      } else {
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `CallLetter_${c.applicationNumber}.pdf`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        // Keep the object URL alive while the browser starts the download.
-        setTimeout(() => URL.revokeObjectURL(url), 60000);
-      }
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `CallLetter_${c.applicationNumber}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      // Keep the object URL alive while the browser starts the download.
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
     } catch (err: any) {
-      previewWindow?.close();
       const message = err?.response?.data?.message || err?.response?.data?.error || err?.message || 'Unknown error';
       alert(`PDF download failed:\n${message}`);
     }
@@ -917,15 +899,6 @@ export function CandidatesPage() {
                               Generate
                             </Button>
                           ) : null}
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="h-8 px-2 text-xs gap-1 text-gray-600 hover:text-blue-700 hover:bg-blue-50"
-                            onClick={() => handlePreview(c)}
-                          >
-                            <Eye className="h-3.5 w-3.5" />
-                            Preview
-                          </Button>
                           <Button
                             variant="ghost"
                             size="sm"
