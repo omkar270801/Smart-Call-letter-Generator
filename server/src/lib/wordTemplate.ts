@@ -252,7 +252,6 @@ export function normalizeCandidatePlaceholders(docxBuffer: Buffer): Buffer {
       [/[\u201c\u201d"\u2018\u2019']\s*candidate\s+name\s*[\u201c\u201d"\u2018\u2019']/gi, '{{candidateName}}'],
       [/[\u201c\u201d"\u2018\u2019']\s*(?:app\.?\s*no\.?|application\s+no\.?)\s*[\u201c\u201d"\u2018\u2019']/gi, '{{applicationNumber}}'],
       [/\bcandidate\s+name\b/gi, '{{candidateName}}'],
-      [/\b(?:app\.?\s*no\.?|application\s+no\.?|registration\s+no\.?)\b/gi, '{{applicationNumber}}'],
     ];
     for (const [pattern, replacement] of replacements) {
       const replacedXml = xml.replace(pattern, replacement);
@@ -279,11 +278,19 @@ export function normalizeCandidatePlaceholders(docxBuffer: Buffer): Buffer {
         });
       }
       const applicationWithValue = combinedText.match(
-        /^(.*?\b(?:Application\s*No\.?|Registration\s*No\.?))(.*)$/i
+        /^(.*?\b(?:Application\s*(?:No\.?|Number)|App\.?\s*(?:No\.?|Number)|Registration\s*(?:No\.?|Number)))(.*)$/i
       );
       if (applicationWithValue) {
+        const label = applicationWithValue[1].match(
+          /\b(?:Application\s*(?:No\.?|Number)|App\.?\s*(?:No\.?|Number)|Registration\s*(?:No\.?|Number))\s*$/i
+        )?.[0] || applicationWithValue[1];
+        const leadingText = applicationWithValue[1].slice(0, applicationWithValue[1].length - label.length);
+        let prefix = label.replace(/\s+$/, '');
+        if (/^App\b/i.test(prefix)) prefix = 'App no.';
+        else if (/^Registration\b/i.test(prefix)) prefix = 'Registration No.';
+        else prefix = /Number$/i.test(prefix) ? 'Application Number' : 'Application No.';
         const separator = combinedText.slice(applicationWithValue[1].length).match(/^\s*[-–—:]+\s*/)?.[0] || ' – ';
-        const normalizedText = `${applicationWithValue[1]}${separator}{{applicationNumber}}`;
+        const normalizedText = `${leadingText}${prefix}${separator}{{applicationNumber}}`;
         let textNodeIndex = 0;
         const replacedParagraph = paragraph.replace(textRegex, (_match, openTag: string, _text: string, closeTag: string) =>
           textNodeIndex++ === 0
